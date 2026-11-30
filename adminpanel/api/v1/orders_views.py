@@ -537,6 +537,10 @@ class AdminMerchantListView(AdminAPIView):
                 "merchant_name",
                 "merchant_email",
                 "merchant_phone",
+                "return_policy",
+                "refund_policy",
+                "refund_details",
+                "refund_methods",
                 "created_at",
             )
         )

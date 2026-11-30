@@ -52,6 +52,9 @@ The API performs the following checks:
 2. Uploaded file must be provided
 3. File name must end with `.pdf`
 4. File content must not be empty
+5. The AWB on the label must not already be linked to a different order of the same merchant. A label whose AWB belongs to another order is rejected with `422` and recorded as not approved so it stays visible in the validation list
+6. A fresh upload for an order that already has a different AWB linked is rejected with `422` and recorded as not approved. Replacements must go through the Update flow on the existing row, which asserts the order explicitly.
+7. When an explicit order ID is supplied with the upload (Update flow or legacy page) and the PDF itself names a different existing order ID, the upload is rejected with `422` as belonging to a different order. If the PDF names no order, the explicit selection stands (for example Delhivery labels that expose only the AWB barcode).
 
 ---
 

@@ -3,10 +3,10 @@
 Two fields a courier label always encodes unambiguously can be recovered without
 any model:
 
-  * **AWB / tracking number** — from an explicit ``AWB:`` / ``Tracking No:``
+  * **AWB / tracking number** ??? from an explicit ``AWB:`` / ``Tracking No:``
     label, or failing that the longest decoded barcode payload (the AWB is the
     label's primary scannable id).
-  * **Delivery partner** — the carrier, matched against a fixed known-carrier
+  * **Delivery partner** ??? the carrier, matched against a fixed known-carrier
     list plus the ``Courier:`` label and the line printed just above the AWB.
 
 Everything else a caller needs is already in the label's raw text (for lookup),
@@ -33,6 +33,11 @@ _KNOWN_CARRIERS = [
 _SERVICE_TIERS = ("Surface", "Air", "Express", "Standard", "Priority")
 _GENERIC_COURIER_VALUES = {"document", "label", "shipment", "shipping", "courierlabel"}
 
+# Words printed next to a tracking label ("Tracking Reference:", "AWB
+# Number: ...") that name the label itself and are never the tracking number.
+# Real courier tracking numbers always contain at least one digit.
+_GENERIC_AWB_WORDS = frozenset({"reference", "number", "no", "id", "awb", "tracking", "waybill"})
+
 
 def _first(patterns: list[str], text: str) -> Optional[str]:
     for pat in patterns:
@@ -48,12 +53,12 @@ def extract_awb(text: str, barcode_values: list[str]) -> Optional[str]:
     """The AWB from an explicit label, else the longest decoded barcode."""
     awb = _first(
         [
-            r"AWB\s*(?:No\.?|Number|#)?\s*:?\s*([A-Za-z0-9][A-Za-z0-9-]{5,})",
-            r"(?:Tracking|Waybill)\s*(?:No\.?|Number)?\s*#?\s*:?\s*([A-Za-z0-9][A-Za-z0-9-]{5,})",
+            r"AWB\s*(?:No\.?|Number|#)?\s*:?\s*((?=[A-Za-z0-9-]*\d)[A-Za-z0-9][A-Za-z0-9-]{5,})",
+            r"(?:Tracking|Waybill)\s*(?:No\.?|Number)?\s*#?\s*:?\s*((?=[A-Za-z0-9-]*\d)[A-Za-z0-9][A-Za-z0-9-]{5,})",
         ],
         text,
     )
-    if awb:
+    if awb and awb.strip().lower() not in _GENERIC_AWB_WORDS:
         return awb
     codes = [v for v in barcode_values if v and re.fullmatch(r"[A-Za-z0-9]+", v)]
     codes.sort(key=len, reverse=True)  # the AWB is the longest scannable id

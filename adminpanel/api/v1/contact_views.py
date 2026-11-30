@@ -7,6 +7,7 @@ with the contact_messages.manage permission (owner only by default).
 """
 
 import logging
+import os
 from datetime import timedelta
 
 from django.conf import settings
@@ -25,6 +26,8 @@ MAX_MESSAGES_PER_IP_PER_HOUR = 5
 MAX_NAME_LENGTH = 120
 MAX_ORDER_ID_LENGTH = 64
 MAX_TOPIC_LENGTH = 80
+MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024
+ATTACHMENT_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
 MAX_MESSAGE_LENGTH = 2000
 VALID_STATUSES = {choice[0] for choice in ContactMessage.STATUS_CHOICES}
 VALID_SOURCES = {choice[0] for choice in ContactMessage.SOURCE_CHOICES}
@@ -53,6 +56,7 @@ def _serialize(message):
         "handled_by": message.handled_by.username if message.handled_by else "",
         "handled_at": message.handled_at,
         "created_at": message.created_at,
+        "attachment_url": message.attachment.url if message.attachment else "",
         "replies": [
             {
                 "id": reply.id,
@@ -103,6 +107,13 @@ class ContactMessageSubmitView(APIView):
             validate_email(email)
         except ValidationError:
             return Response({"error": "Enter a valid email address."}, status=status.HTTP_400_BAD_REQUEST)
+        attachment = request.FILES.get("attachment") if hasattr(request, "FILES") else None
+        if attachment:
+            extension = os.path.splitext(attachment.name or "")[1].lower()
+            if extension not in ATTACHMENT_EXTENSIONS:
+                return Response({"error": "Attach a JPG, JPEG, PNG or WebP photo."}, status=status.HTTP_400_BAD_REQUEST)
+            if attachment.size > MAX_ATTACHMENT_BYTES:
+                return Response({"error": "The photo must be 5 MB or smaller."}, status=status.HTTP_400_BAD_REQUEST)
 
         ip_address = _client_ip(request)
         if ip_address:
@@ -125,6 +136,7 @@ class ContactMessageSubmitView(APIView):
             message=message,
             ip_address=ip_address,
             user_agent=str(request.META.get("HTTP_USER_AGENT", ""))[:300],
+            attachment=attachment,
         )
         return Response({"ok": True}, status=status.HTTP_201_CREATED)
 

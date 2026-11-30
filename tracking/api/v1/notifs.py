@@ -1,23 +1,22 @@
 # utils/whatsapp.py
 #
-# WhatsApp sending via GetGabs (https://www.getgabs.com/) — this is the ONLY
-# place in the codebase that talks to GetGabs. Every other part of the app
+# WhatsApp sending via AiSensy (active provider; legacy GetGabs kept below as comments only).
+# Every other part of the app
 # (delivery notifications, future notification types) should call
-# send_whatsapp_text() below rather than hitting the GetGabs API directly,
+# send_whatsapp_template() below rather than hitting the provider API directly,
 # so all sends stay logged and auditable in one place.
 #
 # --- API key setup (do this first, or every send will fail) -----------------
-# GetGabs requires an `api_key` in the request body (not a header). It's read
-# from settings.GETGABS_API_KEY, which in turn reads the GETGABS_API_KEY
+# AiSensy requires an `apiKey` in the request body (not a header). It's read
+# from settings.AISENSY_API_KEY, which in turn reads the AISENSY_API_KEY
 # environment variable (see securepay/settings.py) — falling back to the
 # placeholder string "your_production_api_key_here" if that env var isn't set,
-# which will make every send fail with a GetGabs auth error.
+# which will make every send fail with an AiSensy auth error.
 #
-# To fix that: get your API key from the GetGabs dashboard (Settings > API
-# Keys, or wherever "How to get Your API key?" points in their docs), then
+# To fix that: get your API key from the AiSensy dashboard (Manage > API Key), then
 # set it as an environment variable wherever this Django process runs, e.g.:
 #
-#     export GETGABS_API_KEY="the-real-key-from-getgabs"
+#     export AISENSY_API_KEY="the-real-key-from-aisensy" AISENSY_DELIVERY_CAMPAIGN_NAME="your-live-campaign"
 #
 # Do NOT hardcode the real key into settings.py or this file — that's how
 # keys end up leaked in git history. Use the env var.
@@ -138,7 +137,7 @@ def send_whatsapp_text(to_number: str, message: str, preview_url: bool = False, 
         "type": "text",
         "recipient_type": "individual",
         "messaging_product": "whatsapp",
-        "api_key": settings.GETGABS_API_KEY  # <-- set via GETGABS_API_KEY env var, see the module-level note above
+        "api_key": getattr(settings, "GETGABS_API_KEY", "")  # legacy GetGabs key, kept for reference
     }
 
     headers = {
@@ -180,19 +179,36 @@ def send_whatsapp_text(to_number: str, message: str, preview_url: bool = False, 
     return data
 
 
+AISENSY_API_URL = "https://backend.aisensy.com/campaign/t1/api/v2"
+
+
 def send_whatsapp_template(
     to_number: str,
     *,
-    template_name: str,
-    language_code: str,
-    body_parameters: list[str],
+    template_name: str = "",
+    language_code: str = "",
+    body_parameters: list[str] | None = None,
     receiver_name: str = "",
     purpose: str = "",
     order_id: str = "",
     campaign_id: str = "",
+    campaign_name: str = "",
 ):
-    """Send an approved WhatsApp template with BODY variables through GetGabs."""
-    message_body = f"template:{template_name} body={body_parameters}"
+    """Send an approved WhatsApp template with BODY variables through AiSensy.
+
+    AiSensy resolves the template from the API campaign, so the only things
+    needed are the campaign name (Live API campaign in the AiSensy dashboard)
+    and the ordered template variable values (templateParams for {{1}}, {{2}}).
+    `template_name`/`language_code` are kept as optional kwargs so old
+    GetGabs call sites keep working — they are only recorded in the log.
+    """
+    params = [str(value) for value in (body_parameters or [])]
+    resolved_campaign = (
+        campaign_name
+        or campaign_id
+        or getattr(settings, "AISENSY_DELIVERY_CAMPAIGN_NAME", "")
+    )
+    message_body = f"campaign:{resolved_campaign} template:{template_name or '-'} body={params}"
     recipient = _normalize_whatsapp_number(to_number)
     log = WhatsAppMessageLog.objects.create(
         to_number=recipient,
@@ -202,35 +218,35 @@ def send_whatsapp_template(
         status="pending",
     )
 
-    url = "https://app.getgabs.com/whatsappbusiness/send-templated-message"
     payload = {
-        "api_key": settings.GETGABS_API_KEY,
-        "sender": _normalize_whatsapp_number(getattr(settings, "GETGABS_WHATSAPP_SENDER", "")),
-        "messaging_product": "whatsapp",
-        "recipient_type": "individual",
-        "to": recipient,
-        "receiver_name": receiver_name or recipient,
-        "type": "template",
-        "template": {
-            "name": template_name,
-            "language": {"code": language_code},
-            "components": [
-                {
-                    "type": "BODY",
-                    "parameters": [
-                        {"type": "text", "text": str(value)}
-                        for value in body_parameters
-                    ],
-                }
-            ],
-        },
+        "apiKey": getattr(settings, "AISENSY_API_KEY", ""),
+        "campaignName": resolved_campaign,
+        "destination": recipient,
+        "userName": receiver_name or recipient,
+        "templateParams": params,
+        "source": "SecurePay-delivery",
     }
-    if campaign_id:
-        payload["campaign_id"] = campaign_id
     headers = {"Content-Type": "application/json"}
 
+    # --- Legacy GetGabs payload (kept as comment for reference) ---
+    # url = "https://app.getgabs.com/whatsappbusiness/send-templated-message"
+    # payload = {
+    #     "api_key": settings.GETGABS_API_KEY,  # GETGABS_API_KEY env var
+    #     "sender": _normalize_whatsapp_number(getattr(settings, "GETGABS_WHATSAPP_SENDER", "")),
+    #     "messaging_product": "whatsapp",
+    #     "recipient_type": "individual",
+    #     "to": recipient,
+    #     "receiver_name": receiver_name or recipient,
+    #     "type": "template",
+    #     "template": {
+    #         "name": template_name,
+    #         "language": {"code": language_code},
+    #         "components": [{"type": "BODY", "parameters": [{"type": "text", "text": v} for v in params]}],
+    #     },
+    # }
+
     try:
-        response = requests.post(url, json=payload, headers=headers, timeout=15)
+        response = requests.post(AISENSY_API_URL, json=payload, headers=headers, timeout=15)
         response.raise_for_status()
         data = response.json()
     except Exception as exc:
@@ -243,12 +259,18 @@ def send_whatsapp_template(
         log.save(update_fields=["status", "error", "updated_at"])
         raise
 
-    logger.info("WhatsApp template message sent: %s", data)
-    contact = (data.get("contacts") or [{}])[0]
-    sent_message = (data.get("messages") or [{}])[0]
+    logger.info("AiSensy WhatsApp template message sent: %s", data)
+
+    message_id = ""
+    for key in ("messageId", "message_id", "id", "wamid"):
+        value = data.get(key)
+        if value:
+            message_id = str(value)
+            break
+
     log.status = "sent"
-    log.wa_id = contact.get("wa_id", "") or ""
-    log.wa_message_id = sent_message.get("id", "") or ""
+    log.wa_id = recipient
+    log.wa_message_id = message_id
     log.raw_response = data
     log.save(update_fields=["status", "wa_id", "wa_message_id", "raw_response", "updated_at"])
     return data

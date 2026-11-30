@@ -459,9 +459,13 @@ class MerchantSessionStatus(APIView):
             )
 
         block_payload = _merchant_block_payload(merchant)
+        identity = {
+            "merchant_name": merchant.merchant_name,
+            "merchant_email": merchant.merchant_email,
+        }
         if block_payload:
-            return Response({"status": "restricted", **block_payload}, status=status.HTTP_200_OK)
-        return Response({"status": "active"}, status=status.HTTP_200_OK)
+            return Response({"status": "restricted", **identity, **block_payload}, status=status.HTTP_200_OK)
+        return Response({"status": "active", **identity}, status=status.HTTP_200_OK)
 
 
 class MerchantCourierPreferences(APIView):

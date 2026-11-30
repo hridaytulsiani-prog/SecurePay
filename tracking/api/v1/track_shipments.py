@@ -76,13 +76,16 @@ def notify_customer_delivered(pa_order_id):
     try:
         send_whatsapp_template(
             order_info.customer_info.customer_phone,
-            template_name=settings.GETGABS_DELIVERY_TEMPLATE_NAME,
-            language_code=settings.GETGABS_DELIVERY_TEMPLATE_LANGUAGE,
+            # AiSensy (active): campaign resolves the approved template.
+            campaign_name=getattr(settings, "AISENSY_DELIVERY_CAMPAIGN_NAME", ""),
             body_parameters=[courier_name, link],
             receiver_name=order_info.customer_info.customer_name,
-            campaign_id=getattr(settings, "GETGABS_DELIVERY_CAMPAIGN_ID", ""),
             purpose="delivery_enquiry",
             order_id=pa_order_id,
+            # GetGabs (legacy, kept as comment for reference):
+            # template_name=settings.GETGABS_DELIVERY_TEMPLATE_NAME,
+            # language_code=settings.GETGABS_DELIVERY_TEMPLATE_LANGUAGE,
+            # campaign_id=getattr(settings, "GETGABS_DELIVERY_CAMPAIGN_ID", ""),
         )
     except Exception:
         logger.exception("Failed to send delivery WhatsApp notification for order %s", pa_order_id)

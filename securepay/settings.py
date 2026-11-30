@@ -231,11 +231,18 @@ ZEPTOMAIL_FROM_NAME = os.getenv('ZEPTOMAIL_FROM_NAME', 'EscroSafe')
 ZEPTOMAIL_TIMEOUT = int(os.getenv('ZEPTOMAIL_TIMEOUT', '8'))
 
 ADMIN_ACCOUNT_SETUP_KEY = os.getenv('ADMIN_ACCOUNT_SETUP_KEY', 'securepay-admin-setup')
-GETGABS_API_KEY = os.getenv('GETGABS_API_KEY', '')
-GETGABS_WHATSAPP_SENDER = os.getenv('GETGABS_WHATSAPP_SENDER', '')
-GETGABS_DELIVERY_TEMPLATE_NAME = os.getenv('GETGABS_DELIVERY_TEMPLATE_NAME', 'order_delivered_enquiry')
-GETGABS_DELIVERY_TEMPLATE_LANGUAGE = os.getenv('GETGABS_DELIVERY_TEMPLATE_LANGUAGE', 'en_US')
-GETGABS_DELIVERY_CAMPAIGN_ID = os.getenv('GETGABS_DELIVERY_CAMPAIGN_ID', '')
+# --- AiSensy (active WhatsApp provider) ---
+# AISENSY_API_KEY: Manage > API Key > API Campaign key in AiSensy dashboard.
+# AISENSY_DELIVERY_CAMPAIGN_NAME: Campaigns > API Campaign linked to the
+# approved UTILITY template (e.g. "test"), must be Live.
+AISENSY_API_KEY = os.getenv('AISENSY_API_KEY', '')
+AISENSY_DELIVERY_CAMPAIGN_NAME = os.getenv('AISENSY_DELIVERY_CAMPAIGN_NAME', '')
+# --- GetGabs (legacy provider, kept as comment for reference) ---
+# GETGABS_API_KEY = os.getenv('GETGABS_API_KEY', '')
+# GETGABS_WHATSAPP_SENDER = os.getenv('GETGABS_WHATSAPP_SENDER', '')
+# GETGABS_DELIVERY_TEMPLATE_NAME = os.getenv('GETGABS_DELIVERY_TEMPLATE_NAME', 'order_delivered_enquiry')
+# GETGABS_DELIVERY_TEMPLATE_LANGUAGE = os.getenv('GETGABS_DELIVERY_TEMPLATE_LANGUAGE', 'en_US')
+# GETGABS_DELIVERY_CAMPAIGN_ID = os.getenv('GETGABS_DELIVERY_CAMPAIGN_ID', '')
 FRONTEND_ENQUIRY_URL = os.getenv('FRONTEND_ENQUIRY_URL', 'https://merchant.escrosafe.com/enquiry')
 
 SHIPMENT_LABEL_REMINDER_TIMEZONE = 'Asia/Kolkata'

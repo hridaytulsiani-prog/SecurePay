@@ -441,7 +441,7 @@ class ShipmentListView(View):
         all_shipments = OrderInfo.objects.filter(merchant_id=token_merchant_id).values('merchant_order_id', 'pa_order_id', 'order_date', 'order_status', 'payment_state', 'order_amount', 'order_currency', 'customer_info__customer_name', 'customer_info__customer_email', 'customer_info__customer_phone', 'shipment_id__awb', 'shipment_id__courier', 'shipment_id__status', 'pa_payment_id').order_by('-order_date')
         # simple filtering by q (match awb, courier, or order id)
         if q:
-            filtered = [s for s in all_shipments if q in (s.get('shipment_id__awb','') + s.get('shipment_id__courier','') + s.get('pa_order_id','')).lower()]
+            filtered = [s for s in all_shipments if q in (s.get('shipment_id__awb','') + s.get('shipment_id__courier','') + s.get('merchant_order_id','') + s.get('pa_order_id','')).lower()]
         else:
             filtered = all_shipments
 
@@ -843,6 +843,10 @@ class MerchantForwardedCustomerIssueListView(View):
                     "merchant_responded": issue.messages.filter(sender="merchant", channel="merchant").exists(),
                     "status": issue.status,
                     "status_label": issue.get_status_display(),
+                    "refund_decision": issue.refund_decision or "",
+                    "refund_amount": str(issue.refund_amount) if issue.refund_amount is not None else "",
+                    "refund_method": issue.refund_method or "",
+                    "refund_decided_at": issue.refund_decided_at.isoformat() if issue.refund_decided_at else None,
                     "raised_at": issue.created_at.isoformat(),
                     "forwarded_at": notification.created_at.isoformat(),
                 }

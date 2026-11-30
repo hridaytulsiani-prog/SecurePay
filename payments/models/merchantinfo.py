@@ -17,3 +17,7 @@ class MerchantInfo(models.Model):
     courier_setup_completed = models.BooleanField(default=False)
     courier_preferences = models.JSONField(default=dict, blank=True)
     checkout_field_mapping = models.JSONField(default=dict, blank=True)
+    return_policy = models.TextField(blank=True, default="")
+    refund_policy = models.TextField(blank=True, default="")
+    refund_details = models.TextField(blank=True, default="")
+    refund_methods = models.JSONField(default=list, blank=True)

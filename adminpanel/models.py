@@ -90,6 +90,8 @@ class ContactMessage(models.Model):
     handled_at = models.DateTimeField(null=True, blank=True)
     ip_address = models.GenericIPAddressField(null=True, blank=True)
     user_agent = models.CharField(max_length=300, blank=True)
+    # Optional photo proof attached to return/refund requests from the customer form.
+    attachment = models.FileField(upload_to="contact_messages/", null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True, db_index=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -258,7 +260,20 @@ class CustomerIssue(models.Model):
     STATUS_NEW = "new"
     STATUS_IN_PROGRESS = "in_progress"
     STATUS_RESOLVED = "resolved"
-    STATUS_CHOICES = MerchantIssue.STATUS_CHOICES
+    STATUS_NEW = "new"
+    STATUS_IN_PROGRESS = "in_progress"
+    STATUS_RESOLVED = "resolved"
+    STATUS_REFUND_APPROVED = "refund_approved"
+    STATUS_REFUNDED = "refunded"
+    STATUS_REFUND_REJECTED = "refund_rejected"
+    STATUS_CHOICES = [
+        (STATUS_NEW, "New"),
+        (STATUS_IN_PROGRESS, "In progress"),
+        (STATUS_RESOLVED, "Resolved"),
+        (STATUS_REFUND_APPROVED, "Refund approved"),
+        (STATUS_REFUNDED, "Refunded"),
+        (STATUS_REFUND_REJECTED, "Refund rejected"),
+    ]
 
     # Keep in sync with ISSUE_TYPES in securepay-admin/src/pages/CustomerIssuesPage.jsx.
     ISSUE_TYPE_CHOICES = [
@@ -283,6 +298,13 @@ class CustomerIssue(models.Model):
     # The extra questions the customer answered for this kind of problem: [{"key", "label", "value"}].
     details = models.JSONField(default=list, blank=True)
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default=STATUS_NEW, db_index=True)
+    # Admin's refund call on this ticket, recorded from the refund decision panel.
+    refund_decision = models.CharField(
+        max_length=10, choices=[("approved", "Approved"), ("rejected", "Rejected")], blank=True, default=""
+    )
+    refund_amount = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
+    refund_method = models.CharField(max_length=80, blank=True, default="")
+    refund_decided_at = models.DateTimeField(null=True, blank=True)
     # Where it came from: the public customer form records the visitor's IP (to limit spam); the admin test form leaves it empty.
     ip_address = models.GenericIPAddressField(null=True, blank=True)
     handled_by = models.ForeignKey(

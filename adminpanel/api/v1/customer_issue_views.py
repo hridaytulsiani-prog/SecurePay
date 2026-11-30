@@ -12,6 +12,7 @@ import json
 import logging
 import os
 from datetime import timedelta
+from decimal import Decimal, InvalidOperation
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
@@ -27,6 +28,7 @@ from adminpanel.models import CustomerIssue, CustomerIssueAttachment, CustomerIs
 from adminpanel.permissions import AdminAPIView
 from adminpanel.api.v1.payment_ids import payment_id_for_order
 from payments.models.payment_lifecycle import PaymentNotification
+from payments.models.merchantinfo import MerchantInfo
 from payments.models.orderinfo import OrderInfo
 
 logger = logging.getLogger(__name__)
@@ -118,6 +120,27 @@ def _check_photos(issue_type, files):
     return ""
 
 
+def _merchant_policy(merchant_id):
+    """The responsible merchant's saved return/refund setup, shown to the admin while deciding a refund."""
+    empty = {"return_policy": "", "refund_policy": "", "refund_details": "", "refund_methods": []}
+    if not merchant_id:
+        return empty
+    try:
+        merchant = MerchantInfo.objects.filter(id=merchant_id).first()
+    except Exception:
+        logger.exception("Customer issue: merchant policy lookup failed for %r", merchant_id)
+        return empty
+    if merchant is None:
+        return empty
+    methods = merchant.refund_methods if isinstance(merchant.refund_methods, list) else []
+    return {
+        "return_policy": merchant.return_policy or "",
+        "refund_policy": merchant.refund_policy or "",
+        "refund_details": merchant.refund_details or "",
+        "refund_methods": [str(name) for name in methods if str(name).strip()],
+    }
+
+
 def _serialize(issue):
     messages = list(issue.messages.all())
     last = messages[-1] if messages else None
@@ -186,6 +209,11 @@ def _serialize(issue):
         "merchant_response_count": len(merchant_messages),
         "merchant_response_unread": bool(unread_merchant_messages),
         "merchant_response_unread_count": len(unread_merchant_messages),
+        "refund_decision": issue.refund_decision or "",
+        "refund_amount": str(issue.refund_amount) if issue.refund_amount is not None else "",
+        "refund_method": issue.refund_method or "",
+        "refund_decided_at": issue.refund_decided_at.isoformat() if issue.refund_decided_at else None,
+        "merchant_policy": _merchant_policy(order_summary.get("merchant_id")),
         "notes": [
             {"id": n.id, "note": n.note, "admin_name": n.admin_user.username if n.admin_user else "", "created_at": n.created_at}
             for n in issue.notes.all()
@@ -340,6 +368,32 @@ class AdminCustomerIssueDetailView(AdminAPIView):
             issue.handled_by = request.admin_user
             issue.handled_at = timezone.now()
             update_fields.extend(["status", "handled_by", "handled_at"])
+
+        if "refund_decision" in request.data or "refund_amount" in request.data or "refund_method" in request.data:
+            decision = str(request.data.get("refund_decision") or "").strip().lower()
+            if decision not in {"approved", "rejected"}:
+                return Response({"error": "Refund decision must be approved or rejected."}, status=status.HTTP_400_BAD_REQUEST)
+            amount_raw = str(request.data.get("refund_amount") or "").strip().replace("₹", "").replace(",", "")
+            try:
+                amount = Decimal(amount_raw) if amount_raw else None
+            except (InvalidOperation, ValueError):
+                return Response({"error": "Refund amount must be a number."}, status=status.HTTP_400_BAD_REQUEST)
+            method = str(request.data.get("refund_method") or "").strip()[:80]
+            if decision == "approved":
+                if amount is None or amount <= 0:
+                    return Response({"error": "Enter the approved refund amount."}, status=status.HTTP_400_BAD_REQUEST)
+                if not method:
+                    return Response({"error": "Choose or enter the refund method."}, status=status.HTTP_400_BAD_REQUEST)
+                issue.status = CustomerIssue.STATUS_REFUND_APPROVED
+            else:
+                issue.status = CustomerIssue.STATUS_REFUND_REJECTED
+            issue.refund_decision = decision
+            issue.refund_amount = amount
+            issue.refund_method = method
+            issue.refund_decided_at = timezone.now()
+            issue.handled_by = request.admin_user
+            issue.handled_at = timezone.now()
+            update_fields.extend(["status", "refund_decision", "refund_amount", "refund_method", "refund_decided_at", "handled_by", "handled_at"])
 
         if str(request.data.get("merchant_messages_read") or "").strip().lower() in {"true", "1", "yes"}:
             issue.merchant_messages_read_at = timezone.now()

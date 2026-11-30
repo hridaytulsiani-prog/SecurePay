@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Optional
 
 import pymupdf as fitz
 from django.conf import settings
+from django.utils import timezone
 from django.utils.text import get_valid_filename
 from django.db.models import Q
 from PIL import Image
@@ -384,6 +385,14 @@ class PDFValidator(APIView):
                 return "Courier is not supported"
             if "Unable to process" in error:
                 return "Could not read this PDF"
+            if "No matching order ID exists" in error:
+                return "No matching order found"
+            if "already linked to a different order" in error:
+                return "AWB already linked to a different order"
+            if "already has a linked label" in error:
+                return "Order already has a linked label"
+            if "belongs to a different order" in error:
+                return "Label belongs to a different order"
             return "Label could not be verified"
 
         forgery_result = details.get("forgery_result") or {}
@@ -439,6 +448,28 @@ class PDFValidator(APIView):
             order.shipment_id = None
             order.save(update_fields=["shipment_id"])
 
+    @staticmethod
+    def _find_awb_conflict(awb, merchant_id, order_id):
+        """Return the reference of a different order already linked to this AWB, else None.
+
+        Enforces exact one-to-one AWB<->order matching: a label is only
+        accepted when its AWB is new or already linked to the same order.
+        """
+        awb = (awb or "").strip()
+        if not awb or not order_id:
+            return None
+        shipment = Shipment.objects.filter(awb=awb).first()
+        if not shipment:
+            return None
+        conflict = OrderInfo.objects.filter(
+            merchant_id=merchant_id, shipment_id=shipment
+        ).exclude(
+            Q(merchant_order_id__iexact=order_id) | Q(pa_order_id__iexact=order_id)
+        ).first()
+        if not conflict:
+            return None
+        return conflict.merchant_order_id or conflict.pa_order_id or "another order"
+
     def post(self, request):
         auth_token = _get_auth_token_from_request(request)
         merchant_id = get_merchant_id_from_token(auth_token)
@@ -452,7 +483,27 @@ class PDFValidator(APIView):
         if not pdf_file.name.lower().endswith(".pdf"):
             return Response({"error": "Only PDF files are allowed"}, status=400)
 
-        if PdfValidationRecord.objects.filter(merchant_id=merchant_id, file_name=pdf_file.name).exists():
+        # Update flow: a replacement PDF refreshes its existing row in place
+        # so one order never grows a second row for the same label.
+        update_record = None
+        update_record_id = str(request.data.get("update_record_id") or "").strip()
+        if update_record_id:
+            try:
+                update_record_id = int(update_record_id)
+            except (TypeError, ValueError):
+                return Response({"error": "Invalid PDF record id."}, status=400)
+            update_record = PdfValidationRecord.objects.filter(
+                id=update_record_id, merchant_id=merchant_id
+            ).first()
+            if update_record is None:
+                return Response({"error": "PDF record to update was not found."}, status=404)
+
+        duplicate = PdfValidationRecord.objects.filter(
+            merchant_id=merchant_id, file_name=pdf_file.name
+        )
+        if update_record is not None:
+            duplicate = duplicate.exclude(id=update_record.id)
+        if duplicate.exists():
             return Response({"error": "This PDF is already uploaded."}, status=409)
 
         with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as temp_pdf:
@@ -505,6 +556,7 @@ class PDFValidator(APIView):
         # merchant-supplied value when it belongs to this merchant; otherwise
         # retain the existing courier-specific PDF extraction fallback.
         submitted_order_id = str(request.data.get("secureupi_order_id") or "").strip()
+        pdf_extracted_id = parsed_order_id
         if submitted_order_id:
             submitted_order = OrderInfo.objects.filter(merchant_id=merchant_id).filter(
                 Q(merchant_order_id__iexact=submitted_order_id)
@@ -520,7 +572,57 @@ class PDFValidator(APIView):
                 | Q(pa_order_id__iexact=parsed_order_id)
             ).exists()
 
-        if not order_exists:
+        parsed_awb = (getattr(parsed_result, "awb", "") or "").strip()
+        _gate_error = None
+        _gate_silent_no_row = False
+        if update_record is not None and update_record.order_id and parsed_order_id and update_record.order_id.strip().lower() != parsed_order_id.strip().lower():
+            _gate_error = (
+                "This update belongs to a different order. "
+                "Update only replaces the label on its own row."
+            )
+        elif not order_exists:
+            _gate_error = "This PDF is not relevant to SecurePay. No matching order ID exists for this merchant."
+        else:
+            _gate_conflict = self._find_awb_conflict(parsed_awb, merchant_id, parsed_order_id)
+            if _gate_conflict:
+                _gate_error = (
+                    "This label's AWB is already linked to order %s. "
+                    "Each label must match its own order exactly." % (_gate_conflict,)
+                )
+            elif not submitted_order_id:
+                # The order already shows a linked label: tell the merchant to use
+                # Update on its row instead of growing a second row for the order.
+                _linked_awb = OrderInfo.objects.filter(merchant_id=merchant_id).filter(
+                    Q(merchant_order_id__iexact=parsed_order_id) | Q(pa_order_id__iexact=parsed_order_id)
+                ).exclude(shipment_id__isnull=True).values_list("shipment_id__awb", flat=True).first()
+                if _linked_awb and parsed_awb and _linked_awb.strip().upper() != parsed_awb.strip().upper():
+                    _gate_error = (
+                        "This order already has a linked label (AWB %s). "
+                        "To replace it, use Update on its row." % (_linked_awb.strip(),)
+                    )
+                    _gate_silent_no_row = True
+            elif _is_order_mismatch(pdf_extracted_id, submitted_order_id):
+                _gate_error = (
+                    "The order ID on the label does not match the selected order. "
+                    "This label belongs to a different order."
+                )
+        if _gate_error is not None:
+            if update_record is None and not _gate_silent_no_row:
+                PdfValidationRecord.objects.create(
+                    merchant_id=merchant_id,
+                    file_name=pdf_file.name,
+                    status="not_approved",
+                    verdict="REJECTED",
+                    order_id=parsed_order_id,
+                    awb=parsed_awb,
+                    delivery_partner=delivery_partner,
+                    courier_partner=courier_partner,
+                    details={"processing": False, "error": _gate_error},
+                )
+            if temp_path and os.path.exists(temp_path):
+                os.remove(temp_path)
+            return Response({"error": _gate_error, "order_id": parsed_order_id}, status=422)
+        if not order_exists:  # unreachable safety net: every mismatch above already returned
             if temp_path and os.path.exists(temp_path):
                 os.remove(temp_path)
             return Response({
@@ -528,18 +630,36 @@ class PDFValidator(APIView):
                 "order_id": parsed_order_id,
             }, status=422)
 
-        record = PdfValidationRecord.objects.create(
-            merchant_id=merchant_id,
-            file_name=pdf_file.name,
-            status="processing",
-            verdict="CHECKING",
-            order_id=parsed_order_id,
-            details={"processing": True},
-        )
+        previous_awb = ""
+        if update_record is not None:
+            previous_awb = (update_record.awb or "").strip()
+            self._discard_stored_pdf(update_record)
+            update_record.file_name = pdf_file.name
+            update_record.status = "processing"
+            update_record.verdict = "CHECKING"
+            update_record.score = 0
+            update_record.risk_score = 0
+            update_record.delivery_partner = delivery_partner
+            update_record.courier_partner = courier_partner
+            update_record.awb = parsed_awb
+            update_record.order_id = parsed_order_id
+            update_record.details = {"processing": True}
+            update_record.uploaded_at = timezone.now()
+            update_record.save()
+            record = update_record
+        else:
+            record = PdfValidationRecord.objects.create(
+                merchant_id=merchant_id,
+                file_name=pdf_file.name,
+                status="processing",
+                verdict="CHECKING",
+                order_id=parsed_order_id,
+                details={"processing": True},
+            )
 
         threading.Thread(
             target=self._process_pdf_record,
-            args=(record.id, temp_path, merchant_id, parsed_order_id),
+            args=(record.id, temp_path, merchant_id, parsed_order_id, previous_awb),
             daemon=True,
         ).start()
 
@@ -554,6 +674,7 @@ class PDFValidator(APIView):
         temp_path: str,
         merchant_id: int,
         submitted_order_id: Optional[str] = None,
+        previous_awb: Optional[str] = None,
     ):
         try:
             result = validate_label(temp_path)
@@ -586,12 +707,29 @@ class PDFValidator(APIView):
                     },
                 )
                 return
-            order_id = submitted_order_id or self.get_order_id(
+            pdf_order_id = self.get_order_id(
                 delivery_partner,
                 result.raw_text,
                 result.barcodes,
                 courier_partner,
             )
+            if _is_order_mismatch(pdf_order_id, submitted_order_id):
+                PdfValidationRecord.objects.filter(id=record_id, merchant_id=merchant_id).update(
+                    status="not_approved",
+                    verdict="MISMATCH",
+                    delivery_partner=delivery_partner,
+                    courier_partner=courier_partner,
+                    awb=result.awb,
+                    order_id=submitted_order_id,
+                    details={"processing": False, "error": (
+                        "The order ID on the label does not match the selected order. "
+                        "This label belongs to a different order."
+                    )},
+                )
+                if temp_path and os.path.exists(temp_path):
+                    os.remove(temp_path)
+                return
+            order_id = submitted_order_id or pdf_order_id
 
             analysis = analyze_shipping_label_pdf(
                 temp_path,
@@ -636,6 +774,27 @@ class PDFValidator(APIView):
             # Keep the original upload for both approved and rejected labels so
             # admins can preview the exact PDF that was validated later.
             stored_pdf = self._store_uploaded_pdf(temp_path, merchant_id, record_id)
+            mismatch_error = None
+            if approved and result.awb:
+                _bg_conflict = self._find_awb_conflict(result.awb, merchant_id, order_id)
+                if _bg_conflict:
+                    mismatch_error = (
+                        "This label's AWB is already linked to order %s. "
+                        "Each label must match its own order exactly." % (_bg_conflict,)
+                    )
+            if mismatch_error:
+                PdfValidationRecord.objects.filter(id=record_id, merchant_id=merchant_id).update(
+                    status="not_approved",
+                    verdict="MISMATCH",
+                    delivery_partner=delivery_partner,
+                    courier_partner=courier_partner,
+                    awb=result.awb,
+                    order_id=order_id,
+                    details={"processing": False, "error": mismatch_error},
+                )
+                if temp_path and os.path.exists(temp_path):
+                    os.remove(temp_path)
+                return
             if approved and result.awb:
                 try:
                     shipment = Shipment.objects.get(awb=result.awb)
@@ -653,6 +812,8 @@ class PDFValidator(APIView):
                     if order:
                         order.shipment_id = shipment
                         order.save(update_fields=["shipment_id"])
+                        if previous_awb and previous_awb.strip().upper() != (result.awb or "").strip().upper():
+                            self._delete_orphan_shipment(previous_awb.strip())
 
             details = {
                 "processing": False,
@@ -675,6 +836,8 @@ class PDFValidator(APIView):
                 order_id=order_id,
                 details=details,
             )
+            if approved and order_id:
+                self._remove_sibling_rows(record_id, merchant_id, order_id)
         except Exception as exc:
             logger.exception("PDF validation failed for record %s: %s", record_id, exc)
             stored_pdf = self._store_uploaded_pdf(temp_path, merchant_id, record_id)
@@ -689,6 +852,41 @@ class PDFValidator(APIView):
         finally:
             if temp_path and os.path.exists(temp_path):
                 os.remove(temp_path)
+
+    @staticmethod
+    def _remove_sibling_rows(record_id: int, merchant_id: int, order_id: str) -> None:
+        """Keep one row per order: drop this order's other finished rows on approval."""
+        if not order_id:
+            return
+        siblings = PdfValidationRecord.objects.filter(
+            merchant_id=merchant_id, order_id=order_id
+        ).exclude(id=record_id).exclude(status="processing")
+        for sibling in siblings:
+            PDFValidator._discard_stored_pdf(sibling)
+            PDFValidator._delete_orphan_shipment((sibling.awb or "").strip())
+            sibling.delete()
+
+    @staticmethod
+    def _discard_stored_pdf(record) -> None:
+        """Best-effort removal of a previously stored label file."""
+        stored_pdf = (record.details or {}).get("stored_pdf")
+        if not stored_pdf:
+            return
+        try:
+            stored_pdf_path = os.path.join(settings.MEDIA_ROOT, stored_pdf)
+            if os.path.exists(stored_pdf_path):
+                os.remove(stored_pdf_path)
+        except OSError:
+            logger.warning("Could not remove previous label file %s", stored_pdf)
+
+    @staticmethod
+    def _delete_orphan_shipment(awb: str) -> None:
+        """Remove a shipment no order links to anymore (after an AWB change)."""
+        if not awb:
+            return
+        shipment = Shipment.objects.filter(awb=awb).first()
+        if shipment is not None and not OrderInfo.objects.filter(shipment_id=shipment).exists():
+            shipment.delete()
 
     @staticmethod
     def _store_uploaded_pdf(temp_path: str, merchant_id: int, record_id: int) -> Optional[str]:
@@ -818,27 +1016,29 @@ class PDFValidator(APIView):
         a plain dispatch table rather than one general-purpose pattern.
         """
         if "shiprocket" in (courier_partner or "").lower() or "shiprocket" in (raw_text or "").lower():
-            patterns = [
-                r"\bOrder\s*#\s*:?\s*([A-Za-z0-9][A-Za-z0-9-]{1,63})\b",
-                r"\bOrder\s*(?:Id|ID|No\.?|Number)\s*#?\s*:?\s*([A-Za-z0-9][A-Za-z0-9-]{1,63})\b",
-            ]
-            for pattern in patterns:
-                match = re.search(pattern, raw_text or "", re.IGNORECASE)
-                if match:
-                    return match.group(1)
+            found = _first_valid_id(
+                [
+                    r"\bOrder[ \t]*#[ \t]*:?[ \t]*([A-Za-z0-9][A-Za-z0-9-]{1,63})\b",
+                    r"\bOrder[ \t]*(?:Id|ID|No\.?|Number)[ \t]*#?[ \t]*:?[ \t]*([A-Za-z0-9][A-Za-z0-9-]{1,63})\b",
+                ],
+                raw_text,
+            )
+            if found:
+                return found
 
-        if "Delhivery" in delivery_partner:
+        if "delhivery" in delivery_partner.lower():
             # Delhivery prints the merchant reference as visible text in
             # formats such as "ORDER # : abc123". This must be preferred over
             # the first barcode, which is normally the AWB.
-            order_patterns = [
-                r"\bOrder\s*(?:#|No\.?|ID|Number)\s*[:#]?\s*([A-Za-z0-9][A-Za-z0-9_-]{1,63})\b",
-                r"\bOrder\s*[:#]\s*([A-Za-z0-9][A-Za-z0-9_-]{1,63})\b",
-            ]
-            for pattern in order_patterns:
-                match = re.search(pattern, raw_text or "", re.IGNORECASE)
-                if match:
-                    return match.group(1)
+            found = _first_valid_id(
+                [
+                    r"\bOrder[ \t]*(?:#|No\.?|ID|Number)[ \t]*[:#]?[ \t]*([A-Za-z0-9][A-Za-z0-9_-]{1,63})\b",
+                    r"\bOrder[ \t]*[:#][ \t]*([A-Za-z0-9][A-Za-z0-9_-]{1,63})\b",
+                ],
+                raw_text,
+            )
+            if found:
+                return found
 
             # When the courier was identified via color rather than logo/text
             # (self.from_color), the first barcode tends to be a different
@@ -846,31 +1046,92 @@ class PDFValidator(APIView):
             # barcode instead of the first.
             if self.from_color and len(barcodes) > 1:
                 return barcodes[1]
-            return barcodes[0] if barcodes else None
+            if barcodes:
+                return barcodes[0]
 
         elif delivery_partner == "Xpressbees Surface":
-            return barcodes[0] if barcodes else None
+            if barcodes:
+                return barcodes[0]
 
         elif "Blue Dart" in delivery_partner or "Bluedart" in delivery_partner or "bluedart" in delivery_partner.lower():
-            match = re.search(r"\bOrder\s*#?\s*:\s*(\d+)", raw_text, re.IGNORECASE)
-            if match:
-                return match.group(1)
+            found = _first_valid_id([r"\bOrder[ \t]*#?[ \t]*:[ \t]*(\d+)"], raw_text)
+            if found:
+                return found
 
         elif "DTDC" in delivery_partner:
-            return barcodes[1] if len(barcodes) > 1 else None
+            if len(barcodes) > 1:
+                return barcodes[1]
 
-        elif "SHADOWFAX" in delivery_partner:
+        elif "shadowfax" in delivery_partner.lower():
             patterns = [
-                r"Client Order Id\s*:\s*([A-Za-z0-9-]+)",
-                r"Order#\s*:\s*(\d+)",
-                r"Order\s*No\.?\s*[:#]?\s*([A-Za-z0-9-]+)",
+                r"Client Order Id[ \t]*:[ \t]*([A-Za-z0-9-]+)",
+                r"Order#[ \t]*:[ \t]*(\d+)",
+                r"Order[ \t]*No\.?[ \t]*[:#]?[ \t]*([A-Za-z0-9-]+)",
             ]
-            for pattern in patterns:
-                match = re.search(pattern, raw_text, re.IGNORECASE)
-                if match:
-                    return match.group(1)
+            found = _first_valid_id(patterns, raw_text)
+            if found:
+                return found
 
+        elif "ekart" in delivery_partner.lower():
+            # Ekart order id is printed as "ORDER # : <id>" text.
+            found = _first_valid_id(_ORDER_TEXT_PATTERNS, raw_text)
+            if found:
+                return found
+            return None
+
+        # Generic fallback for any layout printing an explicit ORDER id line.
+        found = _first_valid_id(_ORDER_TEXT_PATTERNS, raw_text)
+        if found:
+            return found
         return None
+
+
+# Label words that are never a merchant order id. A text capture matching one
+# of these (for example a value-less "ORDER #" line grabbing the next line's
+# first word) is skipped so a real id printed later in the text can still win.
+_GENERIC_ORDER_WORDS = frozenset({
+    "shipment", "shipments", "shipping", "weight", "weights", "type", "types",
+    "reference", "references", "ref", "number", "numbers", "no",
+    "order", "orders", "prepaid", "total", "totals", "date", "dates",
+    "label", "labels", "courier", "couriers", "consignment", "consignments",
+    "invoice", "invoices", "amount", "subtotal", "qty", "quantity",
+    "price", "prices", "cod", "awb", "tracking", "waybill", "delivery",
+    "details", "detail", "information", "service", "services", "method",
+    "status", "charge", "charges", "tax", "taxes", "discount",
+    "na", "none", "null", "nil", "tbd",
+})
+
+
+def _first_valid_id(patterns, text):
+    """First capture that is not a generic label word, else None.
+
+    Scans every match of every pattern so a value-less label line can never
+    shadow a real id printed later in the text.
+    """
+    for pattern in patterns:
+        for match in re.finditer(pattern, text or "", re.IGNORECASE):
+            value = match.group(1).strip(" :#-_\t")
+            if value and value.lower() not in _GENERIC_ORDER_WORDS:
+                return value
+    return None
+
+
+_ORDER_TEXT_PATTERNS = (
+    r"\bOrder[ \t]*(?:#|No\.?|ID|Number)[ \t]*[:#]?[ \t]*([A-Za-z0-9][A-Za-z0-9_-]{1,63})\b",
+    r"\bOrder[ \t]*[:#][ \t]*([A-Za-z0-9][A-Za-z0-9_-]{1,63})\b",
+    r"\bShipment[ \t]*(?:No\.?|Number)[ \t]*[:#]?[ \t]*([A-Za-z0-9][A-Za-z0-9_-]{1,63})\b",
+)
+
+
+def _is_order_mismatch(pdf_extracted_id, submitted_order_id):
+    """True when the label proves it belongs to a different order than selected.
+
+    Either side missing means "cannot tell" (not a proven mismatch): the
+    caller keeps its existing behavior for unreadable labels.
+    """
+    if not pdf_extracted_id or not submitted_order_id:
+        return False
+    return pdf_extracted_id.strip().lower() != submitted_order_id.strip().lower()
 
 
 def _normalize_text(text: str) -> str:
