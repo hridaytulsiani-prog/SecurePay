@@ -41,6 +41,7 @@ from adminpanel.api.v1.merchant_issue_views import (
     AdminMerchantIssueNoteView,
 )
 from adminpanel.api.v1.contact_views import (
+    AdminContactCallConfirmView,
     AdminContactMessageDetailView,
     AdminContactMessageListView,
     AdminContactMessageReplyView,
@@ -192,6 +193,7 @@ urlpatterns = [
     path("contact-messages/", AdminContactMessageListView.as_view(), name="admin-contact-messages"),
     path("contact-messages/<int:message_id>/", AdminContactMessageDetailView.as_view(), name="admin-contact-message-detail"),
     path("contact-messages/<int:message_id>/reply/", AdminContactMessageReplyView.as_view(), name="admin-contact-message-reply"),
+    path("contact-messages/<int:message_id>/confirm-call/", AdminContactCallConfirmView.as_view(), name="admin-contact-call-confirm"),
     path("stats/", AdminStatsView.as_view(), name="admin-stats"),
     path("audit-logs/", AdminAuditLogListView.as_view(), name="admin-audit-logs"),
     path("decision-history/", AdminDecisionHistoryListView.as_view(), name="admin-decision-history"),

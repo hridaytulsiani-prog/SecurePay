@@ -92,6 +92,46 @@ class ContactMessage(models.Model):
     user_agent = models.CharField(max_length=300, blank=True)
     # Optional photo proof attached to return/refund requests from the customer form.
     attachment = models.FileField(upload_to="contact_messages/", null=True, blank=True)
+
+    # --- "Book a call" requests from the merchant landing page ---
+    KIND_MESSAGE = "message"
+    KIND_CALL = "call"
+    KIND_CHOICES = [
+        (KIND_MESSAGE, "Message"),
+        (KIND_CALL, "Call request"),
+    ]
+    CALL_REQUESTED = "requested"
+    CALL_CONFIRMED = "confirmed"
+    CALL_COMPLETED = "completed"
+    CALL_NO_SHOW = "no_show"
+    CALL_CANCELLED = "cancelled"
+    CALL_STATUS_CHOICES = [
+        (CALL_REQUESTED, "Requested"),
+        (CALL_CONFIRMED, "Confirmed"),
+        (CALL_COMPLETED, "Completed"),
+        (CALL_NO_SHOW, "No show"),
+        (CALL_CANCELLED, "Cancelled"),
+    ]
+    SLOT_MORNING = "morning"
+    SLOT_AFTERNOON = "afternoon"
+    SLOT_EVENING = "evening"
+    SLOT_CHOICES = [
+        (SLOT_MORNING, "Morning (10am - 1pm IST)"),
+        (SLOT_AFTERNOON, "Afternoon (2pm - 5pm IST)"),
+        (SLOT_EVENING, "Evening (5pm - 8pm IST)"),
+    ]
+
+    kind = models.CharField(max_length=20, choices=KIND_CHOICES, default=KIND_MESSAGE, db_index=True)
+    phone = models.CharField(max_length=20, blank=True)
+    business_name = models.CharField(max_length=160, blank=True)
+    preferred_date = models.DateField(null=True, blank=True)
+    # Older requests picked a window (preferred_slot); new ones pick an exact time (preferred_time, India time).
+    preferred_slot = models.CharField(max_length=20, choices=SLOT_CHOICES, blank=True)
+    preferred_time = models.TimeField(null=True, blank=True)
+    call_status = models.CharField(max_length=20, choices=CALL_STATUS_CHOICES, blank=True, db_index=True)
+    # Final time agreed by the admin when confirming (stored in UTC, shown as IST).
+    call_at = models.DateTimeField(null=True, blank=True)
+    meet_link = models.CharField(max_length=300, blank=True)
     created_at = models.DateTimeField(auto_now_add=True, db_index=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -315,6 +355,12 @@ class CustomerIssue(models.Model):
         related_name="+",
     )
     handled_at = models.DateTimeField(null=True, blank=True)
+    # Merchant's verdict on a returned item after the return shipment arrives.
+    return_verified = models.BooleanField(default=False, db_index=True)
+    return_verdict = models.CharField(
+        max_length=16, choices=[("correct", "Correct item"), ("incorrect", "Incorrect item")], blank=True, default=""
+    )
+    return_verified_at = models.DateTimeField(null=True, blank=True)
     # The admin inbox uses this to show a red dot only for merchant messages
     # that arrived after the conversation was last opened.
     merchant_messages_read_at = models.DateTimeField(null=True, blank=True)
