@@ -7,11 +7,21 @@ from pathlib import Path
 try:
     import pdf_internal_segments_check as pdf_internal_segments_check
 except ModuleNotFoundError:
-    pyc_path = Path(__file__).with_name("__pycache__") / f"pdf_internal_segments_check.cpython-{sys.version_info.major}{sys.version_info.minor}.pyc"
-    spec = importlib.util.spec_from_file_location("pdf_internal_segments_check", pyc_path)
+    # The source of this module is lost; only compiled code exists. It is kept as a .pyc.bin file next to this one because the
+    # deploy (rsync) skips every __pycache__ folder and *.pyc file. The __pycache__ copy is only a fallback on a developer PC.
+    from importlib.machinery import SourcelessFileLoader
+
+    _here = Path(__file__).parent
+    _candidates = [
+        _here / "pdf_internal_segments_check.pyc.bin",
+        _here / "__pycache__" / f"pdf_internal_segments_check.cpython-{sys.version_info.major}{sys.version_info.minor}.pyc",
+    ]
+    pyc_path = next((path for path in _candidates if path.exists()), _candidates[0])
+    loader = SourcelessFileLoader("pdf_internal_segments_check", str(pyc_path))
+    spec = importlib.util.spec_from_loader("pdf_internal_segments_check", loader)
     pdf_internal_segments_check = importlib.util.module_from_spec(spec)
     sys.modules["pdf_internal_segments_check"] = pdf_internal_segments_check
-    spec.loader.exec_module(pdf_internal_segments_check)
+    loader.exec_module(pdf_internal_segments_check)
 
 analyze_pdf = pdf_internal_segments_check.analyze_pdf
 _barcode_text_summary = pdf_internal_segments_check._barcode_text_summary
