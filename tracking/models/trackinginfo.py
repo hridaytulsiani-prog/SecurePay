@@ -31,6 +31,11 @@ class Shipment(models.Model):
     invoice = models.CharField(max_length=128, blank=True, null=True)
     status = models.CharField(max_length=32, choices=STATUS_CHOICES, default="CREATED")
     history = models.JSONField(default=list)  # list of {ts, status, note}
+    # Ship-to side captured from the accepted forward (normal) label: the
+    # customer address on record. Return labels are verified against this
+    # stored block instead of re-parsing PDFs or trusting form text.
+    ship_to_address = models.TextField(blank=True, default="")
+    ship_to_pincode = models.CharField(max_length=64, blank=True, default="")
     created_at = models.DateTimeField(default=timezone.now)
 
     def add_history(self, status, note=None):

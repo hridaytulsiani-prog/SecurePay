@@ -59,7 +59,7 @@
 </div>
 
 <script>
-const PRODUCTS=[{id:"p1",name:"Gizmo Basic",price:249},{id:"p2",name:"Widget Pro",price:599},{id:"p3",name:"Thingamajig",price:1299},{id:"p4",name:"Gadget Mini",price:149}];
+const PRODUCTS=[{id:"p0",name:"Test Item",price:2},{id:"p1",name:"Gizmo Basic",price:249},{id:"p2",name:"Widget Pro",price:599},{id:"p3",name:"Thingamajig",price:1299},{id:"p4",name:"Gadget Mini",price:149}];
 let CART=JSON.parse(localStorage.getItem("cart")||"[]");
 const $=id=>document.getElementById(id),fmt=v=>Number(v).toFixed(2);
 const getCookie=n=>{const v=`; ${document.cookie}`.split(`; ${n}=`);return v.length===2?v.pop().split(";").shift():null;}

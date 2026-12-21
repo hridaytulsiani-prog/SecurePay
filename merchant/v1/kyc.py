@@ -1,4 +1,5 @@
 import hashlib
+import logging
 import re
 
 from django.conf import settings
@@ -9,6 +10,7 @@ from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from merchant.v1.kyc_mail import try_send_vendor_kyc_email
 from payments.adapters.omniware import OmniwareError, add_vendor, get_vendor_status, modify_vendor
 from payments.auth import get_merchant_from_session_token
 from payments.models import MerchantProviderProfile
@@ -19,9 +21,26 @@ IFSC_RE = re.compile(r"^[A-Z]{4}0[A-Z0-9]{6}$")
 PHONE_RE = re.compile(r"^[6-9][0-9]{9}$")
 AADHAAR_RE = re.compile(r"^[0-9]{12}$")
 
+logger = logging.getLogger(__name__)
+
 
 def _clean(value):
     return str(value or "").strip()
+
+
+def _clean_phone(value):
+    """Normalize an Indian mobile number before validation.
+
+    Vendors type numbers the way they dial them — "+91 98765 43210",
+    "09876543210", "98765-43210" — so strip the country code / trunk prefix
+    and separators instead of rejecting a correct number.
+    """
+    num = re.sub(r"\D", "", _clean(value))
+    if num.startswith("91") and len(num) == 12:
+        num = num[2:]
+    elif num.startswith("0") and len(num) == 11:
+        num = num[1:]
+    return num
 
 
 def _mask(value, visible=4):
@@ -54,6 +73,28 @@ def _is_mock():
     return settings.DEBUG and getattr(settings, "PAYMENT_PROVIDER", "") == "mock_omniware"
 
 
+def _provider_error_response(exc):
+    """Map a live Omniware failure to the right HTTP status.
+
+    The gateway distinguishes user-fixable states ("Vendor code already
+    exists", unknown vendor code) from transport failures with plain-text
+    messages, so match those instead of returning 502 for everything.
+    """
+    message = str(exc) or "Omniware request failed."
+    lowered = message.lower()
+    if "already exists" in lowered:
+        return Response(
+            {"error": f"{message} Refresh the existing KYC status or use modify instead of submitting again."},
+            status=status.HTTP_409_CONFLICT,
+        )
+    if any(hint in lowered for hint in ("does not exist", "do not exist", "not found", "no such vendor", "invalid vendor")):
+        return Response(
+            {"error": f"{message} The vendor is not registered with Omniware yet."},
+            status=status.HTTP_404_NOT_FOUND,
+        )
+    return Response({"error": message}, status=status.HTTP_502_BAD_GATEWAY)
+
+
 def _profile_payload(profile, merchant):
     details = profile.provider_response if isinstance(profile.provider_response, dict) else {}
     return {
@@ -64,6 +105,10 @@ def _profile_payload(profile, merchant):
         "approved_at": profile.approved_at.isoformat() if profile.approved_at else None,
         "details": details.get("submitted_details", {}),
         "provider_message": details.get("message", ""),
+        "vendor_approved": details.get("vendor_approved", ""),
+        "bank_approved": details.get("bank_approved", ""),
+        "qr_code": details.get("qr_code", ""),
+        "kyc_email": details.get("kyc_email", {}),
         "mock": _is_mock(),
         "can_submit": profile.vendor_status in {
             MerchantProviderProfile.STATUS_NOT_SUBMITTED,
@@ -78,11 +123,24 @@ def _profile_payload(profile, merchant):
     }
 
 
+def _clean_gateway_name(value):
+    """Names as Omniware accepts them: letters, numbers, spaces.
+
+    Legal names routinely contain "M/s", "&", ".", "-" (e.g. "M/s Sharma &
+    Sons Pvt. Ltd." or "Merchant-1002") which the gateway rejects with
+    GEN-INVALID-PARAMS, so collapse those to spaces here instead of failing
+    the submit. The masked submitted-details record keeps exactly what was
+    sent.
+    """
+    name = re.sub(r"[^A-Za-z0-9 ]+", " ", _clean(value))
+    return re.sub(r"\s+", " ", name).strip()
+
+
 def _validated_submission(data):
     payload = {
-        "vendor_name": _clean(data.get("vendor_name")),
+        "vendor_name": _clean_gateway_name(data.get("vendor_name")),
         "vendor_contact_email": _clean(data.get("vendor_contact_email")).lower(),
-        "vendor_contact_num": re.sub(r"\D", "", _clean(data.get("vendor_contact_num"))),
+        "vendor_contact_num": _clean_phone(data.get("vendor_contact_num")),
         "vendor_contact_address": _clean(data.get("vendor_contact_address")),
         "vendor_pan": _clean(data.get("vendor_pan")).upper(),
     }
@@ -93,7 +151,10 @@ def _validated_submission(data):
     except ValidationError as exc:
         raise ValueError("Enter a valid vendor email address.") from exc
     if not PHONE_RE.fullmatch(payload["vendor_contact_num"]):
-        raise ValueError("Enter a valid 10-digit Indian mobile number.")
+        raise ValueError(
+            "Enter the vendor's 10-digit mobile number starting with 6, 7, 8 or 9. "
+            "This is the number Omniware will contact for payouts and can differ from the signup contact number."
+        )
     if not payload["vendor_contact_address"]:
         raise ValueError("Registered business address is required.")
     if not payload["vendor_pan"]:
@@ -106,7 +167,7 @@ def _validated_submission(data):
         raise ValueError("Choose bank account or UPI for settlement.")
     if method == "bank":
         bank = {
-            "account_name": _clean(data.get("account_name")),
+            "account_name": _clean_gateway_name(data.get("account_name")),
             "account_number": re.sub(r"\s", "", _clean(data.get("account_number"))),
             "ifsc_code": _clean(data.get("ifsc_code")).upper(),
             "bank_name": _clean(data.get("bank_name")),
@@ -114,6 +175,8 @@ def _validated_submission(data):
         }
         if not bank["account_name"] or not bank["account_number"] or not bank["bank_name"]:
             raise ValueError("Account holder, account number, and bank name are required.")
+        if not bank["bank_branch"]:
+            raise ValueError("Bank branch is required for bank settlement (Omniware needs it when no UPI ID is given).")
         if not bank["account_number"].isdigit() or not 6 <= len(bank["account_number"]) <= 50:
             raise ValueError("Enter a valid bank account number.")
         if not IFSC_RE.fullmatch(bank["ifsc_code"]):
@@ -194,18 +257,64 @@ class MerchantKYCView(APIView):
             try:
                 _request_payload, provider_response = get_vendor_status(profile.vendor_code)
             except OmniwareError as exc:
-                return Response({"error": str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
+                logger.warning("Omniware vendor status check failed for merchant %s vendor_code %s: %s", merchant.id, profile.vendor_code, exc)
+                return _provider_error_response(exc)
             data = provider_response.get("data", {}) if isinstance(provider_response, dict) else {}
             approved = str(data.get("vendor_approved") or "").lower() == "y"
-            profile.vendor_status = MerchantProviderProfile.STATUS_APPROVED if approved else MerchantProviderProfile.STATUS_PENDING
-            profile.approved_at = timezone.now() if approved else None
-            profile.provider_account_id = str((data.get("bank_accounts") or [{}])[0].get("account_id") or profile.provider_account_id)
+            if approved:
+                profile.vendor_status = MerchantProviderProfile.STATUS_APPROVED
+                profile.approved_at = timezone.now()
+                message = "Omniware vendor approved. Shipments and payouts are enabled."
+            elif profile.vendor_status == MerchantProviderProfile.STATUS_APPROVED:
+                # Was approved before and the gateway now reports non-approved:
+                # Omniware disapproved the vendor in its dashboard.
+                profile.vendor_status = MerchantProviderProfile.STATUS_REJECTED
+                profile.approved_at = None
+                message = "Omniware disapproved this vendor. Update the details and resubmit."
+            else:
+                profile.vendor_status = MerchantProviderProfile.STATUS_PENDING
+                profile.approved_at = None
+                message = "Omniware review is pending."
+            bank_accounts = data.get("bank_accounts") or []
+            first_account = bank_accounts[0] if isinstance(bank_accounts, list) and bank_accounts else {}
+            if not isinstance(first_account, dict):
+                first_account = {}
+            profile.provider_account_id = str(first_account.get("account_id") or profile.provider_account_id)
             profile.provider_response = {
                 **(profile.provider_response or {}),
-                "message": "Omniware vendor approved." if approved else "Omniware review is pending.",
+                "message": message,
+                "vendor_approved": str(data.get("vendor_approved") or ""),
+                "bank_approved": str(first_account.get("bank_approved") or ""),
+                "qr_code": data.get("qr_code") or (profile.provider_response or {}).get("qr_code", ""),
             }
             profile.save()
+            logger.info(
+                "Omniware vendor status refresh for merchant %s vendor_code %s: %s (gateway approved=%s)",
+                merchant.id, profile.vendor_code, profile.vendor_status, data.get("vendor_approved"),
+            )
             return Response(_profile_payload(profile, merchant))
+
+        if action == "resend_kyc_email":
+            if not profile.vendor_code:
+                return Response({"error": "Submit KYC before resending the approval mail."}, status=status.HTTP_400_BAD_REQUEST)
+            if profile.vendor_status == MerchantProviderProfile.STATUS_APPROVED:
+                return Response({"error": "This vendor is already approved; no approval mail is needed."}, status=status.HTTP_409_CONFLICT)
+            try:
+                provider_payload, method, _activate_qr = _validated_submission(request.data)
+            except ValueError as exc:
+                return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+            provider_payload["vendor_code"] = profile.vendor_code
+            mail_result = try_send_vendor_kyc_email(
+                profile, merchant, provider_payload, method, account_id=profile.provider_account_id,
+            )
+            profile.provider_response = {**(profile.provider_response or {}), "kyc_email": mail_result}
+            profile.save(update_fields=["provider_response", "updated_at"])
+            body = _profile_payload(profile, merchant)
+            if mail_result["status"] != "sent":
+                body["warning"] = f"Approval mail could not be sent: {mail_result.get('error') or mail_result['status']}."
+                return Response(body, status=status.HTTP_502_BAD_GATEWAY)
+            body["message"] = "Approval mail resent to Omniware."
+            return Response(body)
 
         if action == "modify":
             if profile.vendor_status != MerchantProviderProfile.STATUS_APPROVED or not profile.vendor_code:
@@ -219,6 +328,10 @@ class MerchantKYCView(APIView):
                 return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
             provider_payload["vendor_code"] = profile.vendor_code
+            if profile.provider_account_id:
+                # Target the exact approved account; without it the gateway
+                # updates the vendor's last approved account instead.
+                provider_payload["account_id"] = profile.provider_account_id
             if _is_mock():
                 provider_response = {
                     "data": {
@@ -231,20 +344,29 @@ class MerchantKYCView(APIView):
                 try:
                     _request_payload, provider_response = modify_vendor(provider_payload)
                 except OmniwareError as exc:
-                    return Response({"error": str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
+                    logger.warning("Omniware modify_vendor failed for merchant %s vendor_code %s: %s", merchant.id, profile.vendor_code, exc)
+                    return _provider_error_response(exc)
 
             data = provider_response.get("data", {}) if isinstance(provider_response, dict) else {}
             profile.provider_account_id = str(data.get("account_id") or profile.provider_account_id)
             profile.vendor_status = MerchantProviderProfile.STATUS_PENDING
             profile.approved_at = None
+            mail_result = try_send_vendor_kyc_email(
+                profile, merchant, provider_payload, method,
+                account_id=str(data.get("account_id") or profile.provider_account_id),
+            )
             profile.provider_response = {
                 **(profile.provider_response or {}),
                 "message": str(data.get("message") or "Updated vendor details submitted for Omniware reapproval."),
                 "submitted_details": _safe_submission(provider_payload, method, activate_qr),
+                "kyc_email": mail_result,
             }
             profile.submitted_at = timezone.now()
             profile.save(update_fields=["provider_account_id", "vendor_status", "approved_at", "provider_response", "submitted_at", "updated_at"])
-            return Response(_profile_payload(profile, merchant))
+            body = _profile_payload(profile, merchant)
+            if mail_result["status"] != "sent":
+                body["warning"] = f"KYC updated at Omniware, but the approval mail could not be sent: {mail_result.get('error') or mail_result['status']}."
+            return Response(body)
 
         if profile.vendor_status in {MerchantProviderProfile.STATUS_PENDING, MerchantProviderProfile.STATUS_APPROVED}:
             return Response({"error": "This KYC submission is already under review or approved."}, status=status.HTTP_409_CONFLICT)
@@ -267,18 +389,30 @@ class MerchantKYCView(APIView):
             try:
                 _request_payload, provider_response = add_vendor(provider_payload)
             except OmniwareError as exc:
-                return Response({"error": str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
+                logger.warning("Omniware add_vendor failed for merchant %s vendor_code %s: %s", merchant.id, profile.vendor_code, exc)
+                return _provider_error_response(exc)
 
         data = provider_response.get("data", {}) if isinstance(provider_response, dict) else {}
+        logger.info(
+            "Omniware add_vendor ok for merchant %s vendor_code %s account_id %s mock=%s",
+            merchant.id, profile.vendor_code, data.get("account_id"), _is_mock(),
+        )
         profile.provider = "omniware"
         profile.provider_account_id = str(data.get("account_id") or "")
         profile.vendor_status = MerchantProviderProfile.STATUS_PENDING
         profile.submitted_at = timezone.now()
         profile.approved_at = None
+        mail_result = try_send_vendor_kyc_email(
+            profile, merchant, provider_payload, method, account_id=str(data.get("account_id") or ""),
+        )
         profile.provider_response = {
             "mock": _is_mock(),
             "message": str(data.get("message") or "Submitted to Omniware for review."),
             "submitted_details": _safe_submission(provider_payload, method, activate_qr),
+            "kyc_email": mail_result,
         }
         profile.save()
-        return Response(_profile_payload(profile, merchant), status=status.HTTP_201_CREATED)
+        body = _profile_payload(profile, merchant)
+        if mail_result["status"] != "sent":
+            body["warning"] = f"Submitted to Omniware, but the approval mail could not be sent: {mail_result.get('error') or mail_result['status']}."
+        return Response(body, status=status.HTTP_201_CREATED)

@@ -64,8 +64,8 @@ class AdminMerchantIssueOrderReportView(AdminAPIView):
         order_key = snapshot_row.get("merchant_order_id") or snapshot_row.get("order_id")
         reports = issue.report if isinstance(issue.report, dict) else {}
         report = reports.get(order_key)
-        if not report:
-            # An issue raised before automatic reports existed: build it now and keep it.
+        if not report or "return_shipment" not in report:
+            # An issue raised before automatic reports existed (or before the return leg was added): build it now and keep it.
             report = build_order_report(issue.issue_type, order, snapshot_row)
             reports = {**reports, order_key: report}
             issue.report = reports
@@ -145,6 +145,7 @@ class AdminMerchantIssueOrderReportView(AdminAPIView):
                 "customer_issues": [{k: v for k, v in t.items() if k != "notes"} for t in customer_issues],
                 "courier": report.get("courier", {}),
                 "customer": report.get("customer", {}),
+                "return_shipment": report.get("return_shipment"),
                 "payment": report.get("payment", {}),
                 "pa_control": pa_control_for(order),
             }

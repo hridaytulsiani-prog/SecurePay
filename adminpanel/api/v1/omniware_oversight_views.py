@@ -7,6 +7,7 @@ from rest_framework import status
 from adminpanel.permissions import AdminAPIView
 from payments.models import OrderInfo, PaymentStateTransition, RefundRequest
 from payments.services.refunds import build_refund_verification
+from payments.services.settlement_release import actual_delivery_at
 
 
 def _recommendation(order, verification):
@@ -64,8 +65,8 @@ def _build_oversight_response(request):
     date_to = parse_date(request.GET.get("date_to") or "")
 
     qs = OrderInfo.objects.select_related(
-        "merchant", "customer_info", "shipment_id", "refund_request"
-    ).order_by("-order_date")
+        "merchant", "customer_info", "shipment_id", "refund_request", "settlement_record"
+    ).prefetch_related("shipment_id__tracking_snapshot").order_by("-order_date")
 
     if merchant_id:
         qs = qs.filter(merchant_id=merchant_id)
@@ -98,6 +99,11 @@ def _build_oversight_response(request):
             if refund_request and refund_request.verification_snapshot
             else build_refund_verification(order)
         )
+        try:
+            settlement = order.settlement_record
+        except Exception:
+            settlement = None
+        delivered_at = actual_delivery_at(order)
         recommendation = _recommendation(order, verification)
         if recommendation_filter and recommendation != recommendation_filter:
             continue
@@ -128,6 +134,29 @@ def _build_oversight_response(request):
                 "awb": order.shipment_id.awb if order.shipment_id else "",
                 "courier": order.shipment_id.courier if order.shipment_id else "",
                 "status": order.shipment_id.status if order.shipment_id else "",
+            },
+            "settlement": {
+                "status": settlement.status if settlement else "",
+                "eligible_at": settlement.eligible_at if settlement else None,
+                "delivered_at": delivered_at,
+                "bank_reference": settlement.bank_reference if settlement else "",
+                "settlement_id": settlement.settlement_id if settlement else "",
+                "error": settlement.error if settlement else "",
+                "split_sent": bool(
+                    isinstance(getattr(settlement, "raw_response", None), dict)
+                    and settlement.raw_response.get("split_sent")
+                ) if settlement else False,
+                "split_detail": (
+                    {
+                        "endpoint": getattr(settings, "OMNIWARE_SPLIT_ENDPOINT", ""),
+                        "payload": (settlement.raw_response or {}).get("split_payload"),
+                        "response": (settlement.raw_response or {}).get("split_response"),
+                    }
+                    if settlement
+                    and isinstance(getattr(settlement, "raw_response", None), dict)
+                    and settlement.raw_response.get("split_sent")
+                    else None
+                ),
             },
             "verification": verification,
             "guardrails": _guardrails(order, refund_request, verification),

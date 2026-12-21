@@ -30,6 +30,8 @@ from adminpanel.api.v1.payment_ids import payment_id_for_order
 from payments.models.payment_lifecycle import PaymentNotification
 from payments.models.merchantinfo import MerchantInfo
 from payments.models.orderinfo import OrderInfo
+from payments.models import RefundRequest
+from tracking.models.return_shipment import ReturnShipment
 
 logger = logging.getLogger(__name__)
 MAX_TEXT = 2000
@@ -213,6 +215,11 @@ def _serialize(issue):
         "refund_amount": str(issue.refund_amount) if issue.refund_amount is not None else "",
         "refund_method": issue.refund_method or "",
         "refund_decided_at": issue.refund_decided_at.isoformat() if issue.refund_decided_at else None,
+        "return_verified": bool(issue.return_verified),
+        "return_verdict": issue.return_verdict or "",
+        "return_verified_at": issue.return_verified_at.isoformat() if issue.return_verified_at else None,
+        "return_shipment": _return_shipment_summary(issue.order_ref),
+        "refund_request": _refund_request_summary(issue.order_ref),
         "merchant_policy": _merchant_policy(order_summary.get("merchant_id")),
         "notes": [
             {"id": n.id, "note": n.note, "admin_name": n.admin_user.username if n.admin_user else "", "created_at": n.created_at}
@@ -221,6 +228,61 @@ def _serialize(issue):
         "handled_by": issue.handled_by.username if issue.handled_by else "",
         "created_at": issue.created_at,
         "updated_at": issue.updated_at,
+    }
+
+
+def _return_shipment_summary(order_ref):
+    """The latest return leg for this order, so the admin can see the return AWB/status next to the merchant's verdict."""
+    if not order_ref:
+        return None
+    try:
+        shipment = (
+            ReturnShipment.objects.filter(
+                Q(order__merchant_order_id=order_ref) | Q(order__pa_order_id=order_ref)
+            )
+            .exclude(status=ReturnShipment.STATUS_CANCELLED)
+            .order_by("-created_at")
+            .first()
+        )
+    except Exception:
+        logger.exception("Customer issue: return shipment lookup failed for %r", order_ref)
+        return None
+    if shipment is None:
+        return None
+    return {
+        "awb": shipment.awb or "",
+        "courier": shipment.courier or "",
+        "status": shipment.status,
+        "pickup_date": shipment.pickup_date.isoformat() if shipment.pickup_date else None,
+        "delivered_at": shipment.delivered_at.isoformat() if shipment.delivered_at else None,
+    }
+
+
+def _refund_request_summary(order_ref):
+    """The refund request raised for this order (e.g. by the merchant's verify-correct), with provider call evidence."""
+    if not order_ref:
+        return None
+    try:
+        refund = (
+            RefundRequest.objects.select_related("order")
+            .filter(Q(order__merchant_order_id=order_ref) | Q(order__pa_order_id=order_ref))
+            .order_by("-requested_at")
+            .first()
+        )
+    except Exception:
+        logger.exception("Customer issue: refund request lookup failed for %r", order_ref)
+        return None
+    if refund is None:
+        return None
+    return {
+        "reference": refund.refund_reference,
+        "status": refund.status,
+        "provider": refund.provider or "",
+        "provider_refund_id": refund.provider_refund_id or "",
+        "amount": str(refund.amount),
+        "requested_at": refund.requested_at.isoformat() if refund.requested_at else None,
+        "provider_submitted_at": refund.provider_submitted_at.isoformat() if refund.provider_submitted_at else None,
+        "error": refund.error or "",
     }
 
 
@@ -469,6 +531,168 @@ class AdminCustomerIssueNoteView(AdminAPIView):
         return Response(_serialize(_queryset().get(id=issue.id)), status=status.HTTP_201_CREATED)
 
 
+def forward_customer_issue_to_merchant(issue, call_note_ids=(), admin_user=None):
+    """Forward a customer issue to the responsible merchant (portal + email).
+
+    Shared by the admin "notify merchant" button and by automatic forwarding
+    (e.g. a wrong-order enquiry submitted as a return request). Raises
+    ValueError when no responsible merchant can be found for the issue.
+    """
+    order = (
+        OrderInfo.objects.select_related("merchant", "customer_info")
+        .filter(
+            Q(merchant_order_id=issue.order_ref)
+            | Q(pa_order_id=issue.order_ref)
+            | Q(shipment_id__awb=issue.order_ref)
+        )
+        .order_by("-order_date")
+        .first()
+    )
+    if order is None or order.merchant_id is None:
+        raise ValueError("No responsible merchant could be found for this customer issue.")
+
+    selected_note_ids = {
+        int(note_id)
+        for note_id in list(call_note_ids or [])[:20]
+        if str(note_id).isdigit()
+    }
+    selected_call_notes = [
+        note.note[len("[call-note]"):].strip()
+        for note in issue.notes.filter(id__in=selected_note_ids).order_by("created_at")
+        if note.note.startswith("[call-note]") and note.note[len("[call-note]"):].strip()
+    ]
+
+    title = "Customer issue requires your attention"
+    message = (
+        f"EscroSafe forwarded customer issue {issue.reference} for Order ID "
+        f"{order.merchant_order_id}: {issue.get_issue_type_display()}. "
+        "Please review the order and contact EscroSafe if action is needed."
+    )
+    if selected_call_notes:
+        message += " Customer call notes: " + " | ".join(selected_call_notes)
+    metadata = {
+        "source": "admin_customer_issue",
+        "customer_issue_id": issue.id,
+        "issue_reference": issue.reference,
+        "issue_type": issue.get_issue_type_display(),
+        "customer_name": issue.customer_name,
+        "public_call_notes": selected_call_notes,
+    }
+    now = timezone.now()
+    dashboard_notification, portal_created = PaymentNotification.objects.get_or_create(
+        dedupe_key=f"DASHBOARD:customer_issue_forwarded:{issue.id}",
+        defaults={
+            "merchant": order.merchant,
+            "order": order,
+            "event_type": "customer_issue_forwarded",
+            "channel": PaymentNotification.CHANNEL_DASHBOARD,
+            "title": title,
+            "message": message,
+            "status": PaymentNotification.STATUS_SENT,
+            "metadata": metadata,
+            "sent_at": now,
+        },
+    )
+    if selected_call_notes and not portal_created:
+        dashboard_notification.message = message
+        dashboard_notification.metadata = {**(dashboard_notification.metadata or {}), **metadata}
+        dashboard_notification.save(update_fields=["message", "metadata"])
+
+    if selected_call_notes:
+        shared_notes_message = "Customer call notes shared by EscroSafe:\n\n" + "\n".join(
+            f"{index}. {note}" for index, note in enumerate(selected_call_notes, start=1)
+        )
+        CustomerIssueMessage.objects.get_or_create(
+            issue=issue,
+            sender=CustomerIssueMessage.SENDER_ADMIN,
+            channel=CustomerIssueMessage.CHANNEL_MERCHANT,
+            body=shared_notes_message[:MAX_TEXT],
+            defaults={"admin_user": admin_user},
+        )
+
+    email_notification, _ = PaymentNotification.objects.get_or_create(
+        dedupe_key=f"EMAIL:customer_issue_forwarded:{issue.id}",
+        defaults={
+            "merchant": order.merchant,
+            "order": order,
+            "event_type": "customer_issue_forwarded",
+            "channel": PaymentNotification.CHANNEL_EMAIL,
+            "title": f"{title} - {order.merchant_order_id}",
+            "message": message,
+            "status": PaymentNotification.STATUS_PENDING,
+            "metadata": metadata,
+        },
+    )
+
+    merchant_email = (order.merchant.merchant_email or "").strip()
+    email_already_sent = email_notification.status == PaymentNotification.STATUS_SENT
+    email_sent = email_already_sent
+    email_error = ""
+    if not email_sent and merchant_email:
+        email_lines = [
+            f"Hello {order.merchant.merchant_name},",
+            "",
+            "A customer issue has been forwarded for your attention.",
+            "",
+            f"Ticket ID: {issue.reference}",
+            f"Order ID: {order.merchant_order_id}",
+            f"Issue: {issue.get_issue_type_display()}",
+            f"Customer: {issue.customer_name}",
+            f"Customer report: {issue.description}",
+            "",
+        ]
+        if selected_call_notes:
+            email_lines.extend(
+                ["Customer call notes selected by EscroSafe:"]
+                + [f"{index}. {note}" for index, note in enumerate(selected_call_notes, start=1)]
+                + [""]
+            )
+        email_lines.extend(
+            [
+                "Please review this order in your EscroSafe merchant portal and coordinate with EscroSafe if action is required.",
+                "",
+                "EscroSafe Support",
+            ]
+        )
+        email_body = "\n".join(email_lines)
+        partnerships_email = getattr(settings, "PARTNERSHIPS_EMAIL", "partnerships@escrosafe.com")
+        cc = [partnerships_email] if partnerships_email and partnerships_email.lower() != merchant_email.lower() else []
+        try:
+            EmailMessage(
+                subject=email_notification.title,
+                body=email_body,
+                from_email=getattr(settings, "DEFAULT_FROM_EMAIL", None),
+                to=[merchant_email],
+                cc=cc,
+            ).send(fail_silently=False)
+            email_notification.status = PaymentNotification.STATUS_SENT
+            email_notification.sent_at = now
+            email_notification.metadata = {**metadata, "cc": cc}
+            email_notification.save(update_fields=["status", "sent_at", "metadata"])
+            email_sent = True
+        except Exception as exc:
+            logger.exception("Failed to email customer issue %s to merchant %s", issue.reference, order.merchant_id)
+            email_error = "The portal notification was sent, but the merchant email could not be delivered."
+            email_notification.status = PaymentNotification.STATUS_FAILED
+            email_notification.metadata = {**metadata, "error": str(exc)}
+            email_notification.save(update_fields=["status", "metadata"])
+    elif not merchant_email:
+        email_error = "The portal notification was sent, but this merchant does not have an email address."
+
+    return {
+        "ok": True,
+        "portal_created": portal_created,
+        "already_notified": not portal_created and email_already_sent,
+        "portal_sent": dashboard_notification.status == PaymentNotification.STATUS_SENT,
+        "email_sent": email_sent,
+        "email_error": email_error,
+        "merchant_name": order.merchant.merchant_name,
+        "merchant_email": merchant_email,
+        "order_id": order.merchant_order_id,
+        "issue_reference": issue.reference,
+    }
+
+
 class AdminCustomerIssueMerchantNotifyView(AdminAPIView):
     """Forward a customer issue to the merchant as both a portal notification and an email."""
 
@@ -479,168 +703,24 @@ class AdminCustomerIssueMerchantNotifyView(AdminAPIView):
         if issue is None:
             return Response({"error": "Issue not found."}, status=status.HTTP_404_NOT_FOUND)
 
-        order = (
-            OrderInfo.objects.select_related("merchant", "customer_info")
-            .filter(
-                Q(merchant_order_id=issue.order_ref)
-                | Q(pa_order_id=issue.order_ref)
-                | Q(shipment_id__awb=issue.order_ref)
-            )
-            .order_by("-order_date")
-            .first()
-        )
-        if order is None or order.merchant_id is None:
-            return Response(
-                {"error": "No responsible merchant could be found for this customer issue."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
         requested_note_ids = request.data.get("public_call_note_ids", [])
         if not isinstance(requested_note_ids, list):
             return Response(
                 {"error": "public_call_note_ids must be a list."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        selected_note_ids = {
-            int(note_id)
-            for note_id in requested_note_ids[:20]
-            if str(note_id).isdigit()
-        }
-        selected_call_notes = [
-            note.note[len("[call-note]"):].strip()
-            for note in issue.notes.filter(id__in=selected_note_ids).order_by("created_at")
-            if note.note.startswith("[call-note]") and note.note[len("[call-note]"):].strip()
-        ]
-
-        title = "Customer issue requires your attention"
-        message = (
-            f"EscroSafe forwarded customer issue {issue.reference} for Order ID "
-            f"{order.merchant_order_id}: {issue.get_issue_type_display()}. "
-            "Please review the order and contact EscroSafe if action is needed."
-        )
-        if selected_call_notes:
-            message += " Customer call notes: " + " | ".join(selected_call_notes)
-        metadata = {
-            "source": "admin_customer_issue",
-            "customer_issue_id": issue.id,
-            "issue_reference": issue.reference,
-            "issue_type": issue.get_issue_type_display(),
-            "customer_name": issue.customer_name,
-            "public_call_notes": selected_call_notes,
-        }
-        now = timezone.now()
-        dashboard_notification, portal_created = PaymentNotification.objects.get_or_create(
-            dedupe_key=f"DASHBOARD:customer_issue_forwarded:{issue.id}",
-            defaults={
-                "merchant": order.merchant,
-                "order": order,
-                "event_type": "customer_issue_forwarded",
-                "channel": PaymentNotification.CHANNEL_DASHBOARD,
-                "title": title,
-                "message": message,
-                "status": PaymentNotification.STATUS_SENT,
-                "metadata": metadata,
-                "sent_at": now,
-            },
-        )
-        if selected_call_notes and not portal_created:
-            dashboard_notification.message = message
-            dashboard_notification.metadata = {**(dashboard_notification.metadata or {}), **metadata}
-            dashboard_notification.save(update_fields=["message", "metadata"])
-
-        if selected_call_notes:
-            shared_notes_message = "Customer call notes shared by EscroSafe:\n\n" + "\n".join(
-                f"{index}. {note}" for index, note in enumerate(selected_call_notes, start=1)
+        try:
+            result = forward_customer_issue_to_merchant(
+                issue,
+                call_note_ids=requested_note_ids,
+                admin_user=getattr(request, "admin_user", None),
             )
-            CustomerIssueMessage.objects.get_or_create(
-                issue=issue,
-                sender=CustomerIssueMessage.SENDER_ADMIN,
-                channel=CustomerIssueMessage.CHANNEL_MERCHANT,
-                body=shared_notes_message[:MAX_TEXT],
-                defaults={"admin_user": request.admin_user},
-            )
-
-        email_notification, _ = PaymentNotification.objects.get_or_create(
-            dedupe_key=f"EMAIL:customer_issue_forwarded:{issue.id}",
-            defaults={
-                "merchant": order.merchant,
-                "order": order,
-                "event_type": "customer_issue_forwarded",
-                "channel": PaymentNotification.CHANNEL_EMAIL,
-                "title": f"{title} - {order.merchant_order_id}",
-                "message": message,
-                "status": PaymentNotification.STATUS_PENDING,
-                "metadata": metadata,
-            },
-        )
-
-        merchant_email = (order.merchant.merchant_email or "").strip()
-        email_already_sent = email_notification.status == PaymentNotification.STATUS_SENT
-        email_sent = email_already_sent
-        email_error = ""
-        if not email_sent and merchant_email:
-            email_lines = [
-                    f"Hello {order.merchant.merchant_name},",
-                    "",
-                    "A customer issue has been forwarded for your attention.",
-                    "",
-                    f"Ticket ID: {issue.reference}",
-                    f"Order ID: {order.merchant_order_id}",
-                    f"Issue: {issue.get_issue_type_display()}",
-                    f"Customer: {issue.customer_name}",
-                    f"Customer report: {issue.description}",
-                    "",
-            ]
-            if selected_call_notes:
-                email_lines.extend(
-                    ["Customer call notes selected by EscroSafe:"]
-                    + [f"{index}. {note}" for index, note in enumerate(selected_call_notes, start=1)]
-                    + [""]
-                )
-            email_lines.extend(
-                [
-                    "Please review this order in your EscroSafe merchant portal and coordinate with EscroSafe if action is required.",
-                    "",
-                    "EscroSafe Support",
-                ]
-            )
-            email_body = "\n".join(email_lines)
-            partnerships_email = getattr(settings, "PARTNERSHIPS_EMAIL", "partnerships@escrosafe.com")
-            cc = [partnerships_email] if partnerships_email and partnerships_email.lower() != merchant_email.lower() else []
-            try:
-                EmailMessage(
-                    subject=email_notification.title,
-                    body=email_body,
-                    from_email=getattr(settings, "DEFAULT_FROM_EMAIL", None),
-                    to=[merchant_email],
-                    cc=cc,
-                ).send(fail_silently=False)
-                email_notification.status = PaymentNotification.STATUS_SENT
-                email_notification.sent_at = now
-                email_notification.metadata = {**metadata, "cc": cc}
-                email_notification.save(update_fields=["status", "sent_at", "metadata"])
-                email_sent = True
-            except Exception as exc:
-                logger.exception("Failed to email customer issue %s to merchant %s", issue.reference, order.merchant_id)
-                email_error = "The portal notification was sent, but the merchant email could not be delivered."
-                email_notification.status = PaymentNotification.STATUS_FAILED
-                email_notification.metadata = {**metadata, "error": str(exc)}
-                email_notification.save(update_fields=["status", "metadata"])
-        elif not merchant_email:
-            email_error = "The portal notification was sent, but this merchant does not have an email address."
-
+        except ValueError as exc:
+            return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        result = dict(result)
+        portal_created = result.pop("portal_created", False)
         return Response(
-            {
-                "ok": True,
-                "already_notified": not portal_created and email_already_sent,
-                "portal_sent": dashboard_notification.status == PaymentNotification.STATUS_SENT,
-                "email_sent": email_sent,
-                "email_error": email_error,
-                "merchant_name": order.merchant.merchant_name,
-                "merchant_email": merchant_email,
-                "order_id": order.merchant_order_id,
-                "issue_reference": issue.reference,
-            },
+            result,
             status=status.HTTP_201_CREATED if portal_created else status.HTTP_200_OK,
         )
 

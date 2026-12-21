@@ -1,7 +1,11 @@
 # K-means color-clustering used by validate.py's Delhivery color-fingerprint
 # fallback (see DELHIVERY_FINGERPRINT_COLORS there) when a label's courier
 # can't be identified from text/logo alone.
-import pymupdf as fitz
+try:
+    import pymupdf as fitz
+except Exception:
+    # Optional at import time; extract_major_colors_from_pdf raises if used.
+    fitz = None
 import numpy as np
 from PIL import Image
 
@@ -92,6 +96,11 @@ def is_gray(pixel, tolerance=18):
     return max(abs(int(r)-int(g)), abs(int(g)-int(b)), abs(int(r)-int(b))) < tolerance
 
 
+def _require_fitz():
+    if fitz is None:
+        raise RuntimeError("PyMuPDF is unavailable in this environment")
+
+
 def extract_major_colors_from_pdf(
     pdf_path,
     colors_per_page=8,
@@ -103,6 +112,7 @@ def extract_major_colors_from_pdf(
     gray_tolerance=18,
     min_color_pixels=50
 ):
+    _require_fitz()
     doc = fitz.open(pdf_path)
     page_results = []
     combined_pixels = []

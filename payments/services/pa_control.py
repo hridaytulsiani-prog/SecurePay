@@ -71,6 +71,47 @@ def _requested_financial_decision(protected_order):
     return ""
 
 
+def _order_for_protected_order(protected_order):
+    order = getattr(protected_order, "order", None)
+    if order is not None:
+        return order
+    return (
+        OrderInfo.objects.filter(
+            merchant_id=protected_order.merchant_id,
+            merchant_order_id=protected_order.merchant_order_id,
+        ).first()
+        or (OrderInfo.objects.filter(pa_order_id=protected_order.pa_order_id).first()
+            if protected_order.pa_order_id else None)
+    )
+
+
+def _real_refund_endpoint():
+    base = str(getattr(settings, "OMNIWARE_BASE_URL", "") or "").strip().rstrip("/")
+    if base and "://" not in base:
+        base = f"https://{base}"
+    endpoint = str(getattr(settings, "OMNIWARE_REFUND_ENDPOINT", "/v2/refundrequest") or "/v2/refundrequest")
+    return f"{base}{endpoint}" if base else endpoint
+
+
+def _submit_real_omniware_refund(protected_order, actor=None):
+    from payments.services.refunds import create_common_refund
+
+    order = _order_for_protected_order(protected_order)
+    if order is None:
+        raise ValueError("Linked order not found for this protected order")
+    reason = f"PA Control REFUND decision for {protected_order.vaultpay_order_id}"
+    refund_request = create_common_refund(
+        order,
+        reason,
+        submit=True,
+        actor_display=getattr(actor, "username", "pa-control") if actor else "pa-control-auto",
+        actor_role="Admin",
+        return_verified=True,
+    )
+    refund_request.refresh_from_db()
+    return refund_request
+
+
 def send_aggregator_request(protected_order, decision, actor=None):
     decision = str(decision or "").upper()
     if decision not in {PAProtectedOrder.DECISION_RELEASE, PAProtectedOrder.DECISION_REFUND}:
@@ -90,8 +131,8 @@ def send_aggregator_request(protected_order, decision, actor=None):
         "status": "SENT",
         "requested_at": now.isoformat(),
         "requested_by": getattr(actor, "username", "") if actor else "",
-        "endpoint": f"/aggregator/{decision.lower()}/",
-        "demo_only": True,
+        "endpoint": _real_refund_endpoint() if decision == PAProtectedOrder.DECISION_REFUND else f"/aggregator/{decision.lower()}/",
+        "demo_only": decision != PAProtectedOrder.DECISION_REFUND,
     }
     protected_order.metadata = metadata
     protected_order.decision_state = decision
@@ -102,6 +143,54 @@ def send_aggregator_request(protected_order, decision, actor=None):
         f"{decision} request sent to aggregator",
         metadata["aggregator_request"],
     )
+    if decision == PAProtectedOrder.DECISION_REFUND:
+        try:
+            refund_request = _submit_real_omniware_refund(protected_order, actor=actor)
+        except Exception as exc:
+            metadata["aggregator_request"] = {
+                **metadata["aggregator_request"],
+                "status": "FAILED",
+                "endpoint": _real_refund_endpoint(),
+                "demo_only": False,
+                "error": str(exc),
+            }
+            protected_order.metadata = metadata
+            protected_order.pa_command_state = PAProtectedOrder.COMMAND_REJECTED
+            protected_order.save(update_fields=["metadata", "decision_state", "pa_command_state", "updated_at"])
+            audit(protected_order, "AGGREGATOR_REQUEST_SENT", f"{decision} request failed", metadata["aggregator_request"])
+            audit(protected_order, "REAL_REFUND_FAILED", str(exc), {"endpoint": _real_refund_endpoint()})
+            raise
+        refund_status = (refund_request.status or "").upper()
+        if refund_status == "COMPLETED":
+            pa_state = PAProtectedOrder.COMMAND_COMPLETED
+            command_status = PAFinancialCommand.STATUS_COMPLETED
+        elif refund_status == "FAILED":
+            pa_state = PAProtectedOrder.COMMAND_REJECTED
+            command_status = PAFinancialCommand.STATUS_REJECTED
+        else:
+            pa_state = PAProtectedOrder.COMMAND_PENDING
+            command_status = PAFinancialCommand.STATUS_PENDING
+        metadata["aggregator_request"] = {
+            **metadata["aggregator_request"],
+            "endpoint": _real_refund_endpoint(),
+            "demo_only": False,
+            "refund_reference": refund_request.refund_reference,
+            "provider_refund_id": refund_request.provider_refund_id,
+            "refund_status": refund_request.status,
+            "order_id": refund_request.order.merchant_order_id,
+        }
+        protected_order.metadata = metadata
+        protected_order.pa_command_state = pa_state
+        protected_order.save(update_fields=["metadata", "decision_state", "pa_command_state", "updated_at"])
+        audit(protected_order, "AGGREGATOR_REQUEST_SENT", f"{decision} request sent to Omniware", metadata["aggregator_request"])
+        command = prepare_financial_command(protected_order)
+        command.status = command_status
+        command.provider_request = refund_request.provider_request
+        command.provider_response = refund_request.provider_response
+        command.attempts = [{"at": now.isoformat(), "status": command_status, "transport": "omniware-v2-refundrequest"}]
+        command.save(update_fields=["status", "provider_request", "provider_response", "attempts", "updated_at"])
+        audit(protected_order, "COMMAND_DISPATCHED", f"{decision} refund dispatched to Omniware", {"command_id": command.command_id, "refund_status": refund_request.status})
+        return protected_order
     prepare_financial_command(protected_order)
     return protected_order
 

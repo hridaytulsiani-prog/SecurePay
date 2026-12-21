@@ -1,3 +1,4 @@
+from datetime import timedelta
 from decimal import Decimal
 
 from django.core.management.base import BaseCommand, CommandError
@@ -115,6 +116,34 @@ DEMO_ORDERS = [
     },
 ]
 
+# One realistic return-case demo: a delivered normal order (forward AWB) that the
+# customer sent back (second, return AWB on the SAME order id). It shows up in
+# the merchant dashboard (All + Returned tabs), the admin order lists, and both
+# order report pages with the forward and return legs side by side.
+DEMO_RETURN_ORDER = {
+    "courier": "Delhivery",
+    "merchant_order_id": "SP-DEMO-RT-240918-008",
+    "pa_order_id": "ORD240918662140",
+    "pa_payment_id": "PAY_RT_7H2N94QV",
+    "awb": "DLV240918662140",
+    "customer_name": "Ananya Desai",
+    "customer_email": "ananya.desai@example.com",
+    "customer_phone": "9876501208",
+    "customer_address": "C-702, Raheja Residency, Malad West, Mumbai, Maharashtra 400064",
+    "amount": "2499.00",
+    "order_status": "PAID",
+    "payment_state": "SETTLEMENT_ELIGIBLE",
+    "delivery_status": "DELIVERED",
+    "return_awb": "RTN240918662140",
+    "return_courier": "Delhivery",
+    "return_status": "pickup_scheduled",
+    "customer_issue_type": "wrong_item",
+    "customer_issue_description": "Customer received the wrong order and requests a return. Unboxing video provided: No",
+    "accepted_message": "Accepted issue: We confirm the customer received a wrong item and accept the return request. Please arrange the return pickup.",
+    "merchant_issue_type": "rto_return",
+    "merchant_issue_description": "Return pickup arranged for SP-DEMO-RT-240918-008 but the dashboard still shows the forward delivery status.",
+}
+
 LEGACY_DEMO_ORDERS = [
     ("mock_hold_pa_order_SMOKE_EVIDENCE_URL", "mock_hold_pa_order_SMOKE_EVIDENCE_URL", "12.00", "PAID", "FUNDS_HELD"),
     ("mock_hold_pa_order_PA_1789461762200", "mock_hold_pa_order_PA_1789461762200", "1250.00", "PAID", "FUNDS_HELD"),
@@ -126,7 +155,7 @@ LEGACY_DEMO_ORDERS = [
 
 
 class Command(BaseCommand):
-    help = "Seed seven realistic courier orders for the merchant dashboard."
+    help = "Seed realistic courier orders for the merchant dashboard, including one return-case demo (forward AWB + return AWB on the same order id)."
 
     def add_arguments(self, parser):
         parser.add_argument("--merchant-email", help="Merchant email to seed orders for.")
@@ -204,6 +233,10 @@ class Command(BaseCommand):
             else:
                 updated_count += 1
 
+        return_created, return_updated = self._seed_return_demo(merchant)
+        created_count += return_created
+        updated_count += return_updated
+
         if options["include_legacy"]:
             legacy_created, legacy_updated = self._seed_legacy_orders(merchant)
             created_count += legacy_created
@@ -233,6 +266,200 @@ class Command(BaseCommand):
         if not merchant:
             raise CommandError("No merchants exist. Create/login a merchant first, then rerun this command.")
         return merchant
+
+    def _seed_return_demo(self, merchant):
+        """Seed the return-case demo: one order id, a forward AWB and a second return AWB."""
+        from adminpanel.models import CustomerIssue, CustomerIssueMessage, MerchantIssue, MerchantIssueMessage
+        from adminpanel.order_report import build_order_report
+        from payments.models.payment_lifecycle import PaymentNotification
+        from tracking.models.return_shipment import ReturnShipment
+
+        item = DEMO_RETURN_ORDER
+        created_count = 0
+        updated_count = 0
+
+        def bump(created):
+            nonlocal created_count, updated_count
+            if created:
+                created_count += 1
+            else:
+                updated_count += 1
+
+        customer, created = CustomerInfo.objects.update_or_create(
+            customer_phone=item["customer_phone"],
+            defaults={
+                "customer_name": item["customer_name"],
+                "customer_email": item["customer_email"],
+                "customer_address": item["customer_address"],
+            },
+        )
+        bump(created)
+
+        shipment, created = Shipment.objects.update_or_create(
+            awb=item["awb"],
+            defaults={
+                "courier": item["courier"],
+                "courier_partner": item["courier"],
+                "pa_order_id": item["pa_order_id"],
+                "invoice": f"INV-{item['merchant_order_id']}",
+                "status": item["delivery_status"],
+                "history": [
+                    {
+                        "ts": timezone.now().isoformat(),
+                        "status": item["delivery_status"],
+                        "note": f"Seeded {item['courier']} return-demo forward leg.",
+                    }
+                ],
+            },
+        )
+        bump(created)
+
+        order, created = OrderInfo.objects.update_or_create(
+            merchant=merchant,
+            merchant_order_id=item["merchant_order_id"],
+            defaults={
+                "pa_order_id": item["pa_order_id"],
+                "pa_payment_id": item["pa_payment_id"],
+                "phonepe_order_id": item["pa_order_id"],
+                "phonepe_payment_id": item["pa_payment_id"],
+                "order_amount": Decimal(item["amount"]),
+                "order_currency": "INR",
+                "order_status": item["order_status"],
+                "payment_state": item["payment_state"],
+                "payment_state_updated_at": timezone.now(),
+                "payment_state_metadata": {"seeded_for": "return_demo"},
+                "customer_info": customer,
+                "shipment_id": shipment,
+                "payment_provider": "MockPay",
+            },
+        )
+        bump(created)
+
+        pickup_date = timezone.now() + timedelta(days=2)
+        return_shipment, created = ReturnShipment.objects.get_or_create(
+            order=order,
+            awb=item["return_awb"],
+            defaults={
+                "courier": item["return_courier"],
+                "status": item["return_status"],
+                "pickup_date": pickup_date,
+                "history": [
+                    {
+                        "ts": timezone.now().isoformat(),
+                        "status": "PICKUP_SCHEDULED",
+                        "note": f"Pickup arranged for {pickup_date.isoformat()} via {item['return_courier']} (return AWB: {item['return_awb']})",
+                    }
+                ],
+            },
+        )
+        bump(created)
+
+        customer_issue, created = CustomerIssue.objects.get_or_create(
+            order_ref=item["merchant_order_id"],
+            issue_type=item["customer_issue_type"],
+            defaults={
+                "customer_name": item["customer_name"],
+                "customer_phone": item["customer_phone"],
+                "customer_email": item["customer_email"],
+                "order": {
+                    "merchant_order_id": item["merchant_order_id"],
+                    "awb": item["awb"],
+                    "courier": item["courier"],
+                    "merchant_name": merchant.merchant_name,
+                    "amount": item["amount"],
+                    "delivery_status": item["delivery_status"],
+                    "payment_state": item["payment_state"],
+                },
+                "description": item["customer_issue_description"],
+                "details": [{"key": "unboxing_video", "label": "Unboxing video provided", "value": "No"}],
+                "status": CustomerIssue.STATUS_IN_PROGRESS,
+            },
+        )
+        bump(created)
+
+        _, created = CustomerIssueMessage.objects.get_or_create(
+            issue=customer_issue,
+            sender=CustomerIssueMessage.SENDER_MERCHANT,
+            channel=CustomerIssueMessage.CHANNEL_MERCHANT,
+            body=item["accepted_message"],
+        )
+        bump(created)
+
+        _, created = PaymentNotification.objects.get_or_create(
+            dedupe_key=f"SEED:forwarded:{item['merchant_order_id']}",
+            defaults={
+                "merchant": merchant,
+                "order": order,
+                "event_type": "customer_issue_forwarded",
+                "channel": PaymentNotification.CHANNEL_DASHBOARD,
+                "title": "Customer issue requires your attention",
+                "message": f"EscroSafe forwarded customer issue {customer_issue.reference} for Order ID {item['merchant_order_id']}: Received a wrong item. Please review the order and contact EscroSafe if action is needed.",
+                "status": PaymentNotification.STATUS_SENT,
+                "metadata": {"customer_issue_id": customer_issue.id, "issue_reference": customer_issue.reference},
+                "sent_at": timezone.now(),
+            },
+        )
+        bump(created)
+
+        _, created = PaymentNotification.objects.get_or_create(
+            dedupe_key=f"CUSTOMER:return_accepted:{customer_issue.id}",
+            defaults={
+                "merchant": merchant,
+                "order": order,
+                "event_type": "customer_return_accepted",
+                "channel": PaymentNotification.CHANNEL_EMAIL,
+                "title": f"Your return request was accepted - Order {item['merchant_order_id']}",
+                "message": (
+                    f"Hi {item['customer_name']},\n\n"
+                    f"{merchant.merchant_name} has accepted your return request for order {item['merchant_order_id']} "
+                    f"(issue reference {customer_issue.reference}).\n\n"
+                    "EscroSafe will contact you shortly to arrange the return pickup. "
+                    "Your refund is released after the merchant receives and verifies the returned item.\n\n"
+                    "EscroSafe Support"
+                ),
+                "status": PaymentNotification.STATUS_SENT,
+                "metadata": {
+                    "customer_issue_id": customer_issue.id,
+                    "issue_reference": customer_issue.reference,
+                    "order_id": item["merchant_order_id"],
+                },
+                "sent_at": timezone.now(),
+            },
+        )
+        bump(created)
+
+        orders_snapshot = [
+            {
+                "order_id": item["merchant_order_id"],
+                "merchant_order_id": item["merchant_order_id"],
+                "pa_order_id": item["pa_order_id"],
+                "awb": item["awb"],
+                "courier": item["courier"],
+                "delivery_status": item["delivery_status"],
+                "payment_state": item["payment_state"],
+                "amount": item["amount"],
+            }
+        ]
+        merchant_issue, created = MerchantIssue.objects.get_or_create(
+            merchant_id=merchant.id,
+            issue_type=item["merchant_issue_type"],
+            description=item["merchant_issue_description"],
+            defaults={"merchant_name": merchant.merchant_name, "merchant_email": merchant.merchant_email, "orders": orders_snapshot},
+        )
+        bump(created)
+        _, created = MerchantIssueMessage.objects.get_or_create(
+            issue=merchant_issue,
+            sender=MerchantIssueMessage.SENDER_MERCHANT,
+            body=item["merchant_issue_description"],
+        )
+        bump(created)
+        try:
+            merchant_issue.report = {item["merchant_order_id"]: build_order_report(item["merchant_issue_type"], order, orders_snapshot[0])}
+            merchant_issue.save(update_fields=["report"])
+        except Exception:
+            pass
+
+        return created_count, updated_count
 
     def _seed_legacy_orders(self, merchant):
         customer, _ = CustomerInfo.objects.update_or_create(

@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>EscroSafe Shopify snippets - manual payment auto-redirect</title>
+</head>
+<body>
+<!--
+  EscroSafe Shopify - auto-redirect from Thank You page.
+  Paste SECTION A into Shopify Settings > Checkout > Additional scripts
+  (Thank You page). No backend change needed: it calls the existing
+  GET /payments/v1/shopify-start/ which 302-redirects to /checkout.
+-->
+
+<!-- ================= SECTION A: auto-redirect (Additional scripts) ================= -->
+<!--
+{% if order.gateway contains 'EscroSafe' %}
+<script>
+(function () {
+  var FLAG = 'escrosafe_redirected_{{ order.id }}';
+  try { if (sessionStorage.getItem(FLAG)) return; } catch (e) {}
+  try { sessionStorage.setItem(FLAG, '1'); } catch (e) {}
+
+  // LOCAL TEST: backend on this same machine. Production: https://api.escrosafe.com/payments/v1/shopify-start/
+  var START_BASE = 'http://127.0.0.1:8000/payments/v1/shopify-start/';
+  var MERCHANT_KEY = 'PASTE_MERCHANT_KEY_HERE';
+
+  var params = new URLSearchParams();
+  params.set('merchant_key', MERCHANT_KEY);
+  params.set('order_id', "{{ order.name }}");
+  params.set('amount', "{{ order.total_price | money_without_currency | remove: ',' | strip }}");
+  params.set('currency', "{{ order.currency }}");
+  params.set('test_mode', 'true'); // LOCAL TEST ONLY - remove in production
+  params.set('checkout_base_url', 'http://localhost:5173/checkout'); // LOCAL frontend
+  try { params.set('source_url', window.location.href); } catch (e) {}
+
+  var target = START_BASE + '?' + params.toString();
+  var box = document.createElement('p');
+  box.style.cssText = 'font-family:sans-serif;text-align:center;margin:24px';
+  box.innerHTML = 'Redirecting to EscroSafe payment... <a href="' +
+    target.replace(/&/g, '&amp;').replace(/"/g, '&quot;') +
+    '">click here if you are not redirected</a>';
+  document.body.insertBefore(box, document.body.firstChild);
+  window.location.replace(target);
+})();
+</script>
+{% endif %}
+-->
+
+<!-- ============ SECTION B: fallback button (Order Status page, optional) ============ -->
+<!--
+Keep your existing "Pay with EscroSafe" button on the Order Status page as
+fallback for buyers whose auto-redirect was blocked. Same URL as Section A,
+as a normal link. No auto JS here.
+-->
+
+<!-- ============ SECTION C: Customer Events pixel (already required) ============ -->
+<!--
+Settings > Customer events > Add custom pixel, checkout_completed (LOCAL TEST URL):
+  fetch('http://127.0.0.1:8000/payments/v1/shopify-pixel-collect/', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({
+      order_id: String(event.data.checkout.order.id || ''),
+      order_name: event.data.checkout.order.name || '',
+      amount: event.data.checkout.totalPrice.amount || '',
+      currency: event.data.checkout.totalPrice.currencyCode || ''
+    })
+  });
+Webhook orders/create cannot reach localhost (Shopify servers cannot dial
+your laptop), so skip it during local test. The pixel + Liquid order_id and
+amount are enough with test_mode=true; the buyer fills phone on the slim form.
+In production set the webhook to https://api.escrosafe.com/payments/v1/shopify-order-webhook/.
+so phone/address merge works when Thank You Liquid strips PII.
+-->
+</body>
+</html>

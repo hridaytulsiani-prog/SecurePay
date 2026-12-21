@@ -1,0 +1,472 @@
+{
+  "carrier": "sequel",
+  "scoring": "Rule-based gate check. SEQUEL PASSED only when Writer chain, Creator, PDF header, Font families, Object count, Page stream compression, Text grammar, Text positioning, Object serialization, Graphics state, Font embedding, Embedded font programs, Page size, Printed docket, ModDate-absent, and Incremental saves all match a real Sequel sample. Any one mismatch makes the candidate SEQUEL SUSPICIOUS.",
+  "baseline_note": "Only one genuine Sequel sample is currently available, so every gate is an exact match against it. Add two or more real samples covering each generator family before relying on the verdict for new shipments.",
+  "real": [
+    {
+      "stats": {
+        "barcode_checker_available": false,
+        "barcode_count": 0,
+        "barcode_values": [],
+        "barcode_formats": [],
+        "barcode_values_missing_from_text": [],
+        "barcode_contribution": "decoder unavailable (smoke stub)",
+        "kind": "real",
+        "object_serialization": "stub-serialization",
+        "producer": "Qt 4.8.7",
+        "creator": "wkhtmltopdf 0.12.3",
+        "title": "Sequel Client",
+        "title_marker": "sequel",
+        "metadata_keys": [
+          "/CreationDate",
+          "/Creator",
+          "/Producer",
+          "/Title"
+        ],
+        "metadata_default_keys": [],
+        "creation_date": "D:20260223093236Z",
+        "mod_date": "",
+        "has_mod_date": false,
+        "file_size": 60073,
+        "pdf_header": "%PDF-1.4",
+        "header_offset": 0,
+        "xref_entry_count": 48,
+        "object_count": 47,
+        "eof_count": 1,
+        "prev_count": 3,
+        "startxref_count": 1,
+        "reportlab_marker_count": 0,
+        "has_reportlab_comment": false,
+        "annot_count": 2,
+        "rotate_count": 0,
+        "flate_count": 7,
+        "embedded_program_count": 3,
+        "page_count": 2,
+        "page_resources_summary": "/XObject, /ExtGState, /Pattern",
+        "has_xobject_resource": true,
+        "xobject_count": 2,
+        "image_xobject_count": 2,
+        "form_xobject_count": 0,
+        "content_stream_size": 409624,
+        "operation_count": 36533,
+        "tj_count": 6988,
+        "tj_array_count": 0,
+        "td_count": 6988,
+        "tf_count": 472,
+        "tl_count": 0,
+        "t_star_count": 0,
+        "td_tf_tj_total": 14448,
+        "fill_f_count": 540,
+        "fill_f_star_count": 0,
+        "rect_count": 424,
+        "line_count": 3516,
+        "image_draw_ops": 4,
+        "inline_image_ops": 0,
+        "graphics_state_summary": "gs=1810, J=501, d=501",
+        "font_families": [
+          "NimbusSans-Bold",
+          "NimbusSans-BoldItalic",
+          "NimbusSans-Regular"
+        ],
+        "raw_font_names": [
+          "NimbusSans-Bold",
+          "NimbusSans-BoldItalic",
+          "NimbusSans-Regular"
+        ],
+        "legacy_font_set": "NimbusSans-Bold, NimbusSans-BoldItalic, NimbusSans-Regular",
+        "embedded_fonts": [],
+        "nonembedded_fonts": [
+          "NimbusSans-Bold",
+          "NimbusSans-BoldItalic",
+          "NimbusSans-Regular"
+        ],
+        "page_sizes": [
+          "394x637"
+        ],
+        "page_size_summary": "394x637",
+        "image_asset_count": 2,
+        "image_asset_hashes": [
+          "5152387e59253915"
+        ],
+        "image_asset_summary": "523x132:5152387e59253915",
+        "printed_docket": "0714053395",
+        "docket_source": "keyword",
+        "docket_in_text": true,
+        "docket_barcode_agreement": false,
+        "has_barcode_values": false,
+        "prominent_docket": "-",
+        "prominent_docket_size": 0.0,
+        "visual_text_colours": "#000000:466",
+        "visual_barcode_bars": "vector bars=44",
+        "visual_docket": "0714053395",
+        "visual_docket_size": 8.2,
+        "barcode_payload_summary": "no decoded barcode; printed_awb=-"
+      },
+      "path": "test_labels\\sequel\\original\\1004138718-0714053395-1.pdf",
+      "score": 100,
+      "verdict": "BASELINE REAL SAMPLE",
+      "score_breakdown": [],
+      "notes": []
+    }
+  ],
+  "candidates": [
+    {
+      "stats": {
+        "barcode_checker_available": false,
+        "barcode_count": 0,
+        "barcode_values": [],
+        "barcode_formats": [],
+        "barcode_values_missing_from_text": [],
+        "barcode_contribution": "decoder unavailable (smoke stub)",
+        "kind": "candidate",
+        "object_serialization": "stub-serialization",
+        "producer": "ReportLab PDF Library - (opensource)",
+        "creator": "anonymous",
+        "title": "untitled",
+        "title_marker": "-",
+        "metadata_keys": [
+          "/Author",
+          "/CreationDate",
+          "/Creator",
+          "/Keywords",
+          "/ModDate",
+          "/Producer",
+          "/Subject",
+          "/Title",
+          "/Trapped"
+        ],
+        "metadata_default_keys": [
+          "author",
+          "keywords",
+          "subject",
+          "trapped"
+        ],
+        "creation_date": "D:20261201132111+05'00'",
+        "mod_date": "D:20261201132111+05'00'",
+        "has_mod_date": true,
+        "file_size": 28077,
+        "pdf_header": "%PDF-1.3",
+        "header_offset": 0,
+        "xref_entry_count": 14,
+        "object_count": 13,
+        "eof_count": 1,
+        "prev_count": 0,
+        "startxref_count": 1,
+        "reportlab_marker_count": 3,
+        "has_reportlab_comment": true,
+        "annot_count": 0,
+        "rotate_count": 2,
+        "flate_count": 4,
+        "embedded_program_count": 0,
+        "page_count": 2,
+        "page_resources_summary": "/XObject",
+        "has_xobject_resource": true,
+        "xobject_count": 2,
+        "image_xobject_count": 2,
+        "form_xobject_count": 0,
+        "content_stream_size": 64206,
+        "operation_count": 6652,
+        "tj_count": 446,
+        "tj_array_count": 0,
+        "td_count": 0,
+        "tf_count": 460,
+        "tl_count": 460,
+        "t_star_count": 0,
+        "td_tf_tj_total": 906,
+        "fill_f_count": 480,
+        "fill_f_star_count": 0,
+        "rect_count": 456,
+        "line_count": 24,
+        "image_draw_ops": 4,
+        "inline_image_ops": 0,
+        "graphics_state_summary": "absent",
+        "font_families": [
+          "Helvetica",
+          "Helvetica-Bold",
+          "Helvetica-BoldOblique"
+        ],
+        "raw_font_names": [
+          "Helvetica",
+          "Helvetica-Bold",
+          "Helvetica-BoldOblique"
+        ],
+        "legacy_font_set": "Helvetica, Helvetica-Bold, Helvetica-BoldOblique",
+        "embedded_fonts": [],
+        "nonembedded_fonts": [
+          "Helvetica",
+          "Helvetica-Bold",
+          "Helvetica-BoldOblique"
+        ],
+        "page_sizes": [
+          "394x637"
+        ],
+        "page_size_summary": "394x637",
+        "image_asset_count": 2,
+        "image_asset_hashes": [
+          "5152387e59253915"
+        ],
+        "image_asset_summary": "523x132:5152387e59253915",
+        "printed_docket": "0714053395",
+        "docket_source": "prominent",
+        "docket_in_text": true,
+        "docket_barcode_agreement": false,
+        "has_barcode_values": false,
+        "prominent_docket": "0714053395",
+        "prominent_docket_size": 8.2,
+        "visual_text_colours": "#000000:436",
+        "visual_barcode_bars": "vector bars=44",
+        "visual_docket": "0714053395",
+        "visual_docket_size": 8.2,
+        "barcode_payload_summary": "no decoded barcode; printed_awb=-"
+      },
+      "path": "test_labels\\sequel\\Fake\\0714053395_4copy.pdf",
+      "score": 0,
+      "verdict": "SEQUEL SUSPICIOUS",
+      "failed_gate_count": 13,
+      "score_breakdown": [
+        {
+          "check": "Writer chain",
+          "gate": true,
+          "passed": false,
+          "delta": -1,
+          "detail": "Writer chain differs from real profile: got ReportLab PDF Library - (opensource), real Qt 4.8.7."
+        },
+        {
+          "check": "Creator",
+          "gate": true,
+          "passed": false,
+          "delta": -1,
+          "detail": "Creator differs from real profile: got anonymous, real wkhtmltopdf 0.12.3."
+        },
+        {
+          "check": "PDF header",
+          "gate": true,
+          "passed": false,
+          "delta": -1,
+          "detail": "PDF header differs from real profile: got %PDF-1.3, real %PDF-1.4."
+        },
+        {
+          "check": "Font families",
+          "gate": true,
+          "passed": false,
+          "delta": -1,
+          "detail": "Font families differ from real set: got Helvetica, Helvetica-Bold, Helvetica-BoldOblique, real NimbusSans-Bold, NimbusSans-BoldItalic, NimbusSans-Regular."
+        },
+        {
+          "check": "Object count",
+          "gate": true,
+          "passed": false,
+          "delta": -1,
+          "detail": "Object count is outside real range: got 13, real 47..47."
+        },
+        {
+          "check": "Page stream compression",
+          "gate": true,
+          "passed": false,
+          "delta": -1,
+          "detail": "Page stream compression is outside real range: got 4, real 7..7."
+        },
+        {
+          "check": "Text grammar",
+          "gate": true,
+          "passed": false,
+          "delta": -1,
+          "detail": "Text grammar is outside real range: got 906, real 14448..14448."
+        },
+        {
+          "check": "Text positioning",
+          "gate": true,
+          "passed": false,
+          "delta": -1,
+          "detail": "Text positioning is outside real range: got 0, real 6988..6988."
+        },
+        {
+          "check": "Object serialization",
+          "gate": true,
+          "passed": true,
+          "delta": 0,
+          "detail": "Object serialization matches real profile: stub-serialization."
+        },
+        {
+          "check": "Graphics state",
+          "gate": true,
+          "passed": false,
+          "delta": -1,
+          "detail": "Graphics state differs from real profile: got absent, real gs=1810, J=501, d=501."
+        },
+        {
+          "check": "Font embedding",
+          "gate": true,
+          "passed": false,
+          "delta": -1,
+          "detail": "Non-embedded fonts differ from real set: got Helvetica, Helvetica-Bold, Helvetica-BoldOblique, real NimbusSans-Bold, NimbusSans-BoldItalic, NimbusSans-Regular \u2014 un-embedded text fonts mean editor-added text."
+        },
+        {
+          "check": "Embedded font programs",
+          "gate": true,
+          "passed": false,
+          "delta": -1,
+          "detail": "Embedded font programs is outside real range: got 0, real 3..3."
+        },
+        {
+          "check": "Page size",
+          "gate": true,
+          "passed": true,
+          "delta": 0,
+          "detail": "Page size matches real profile: 394x637."
+        },
+        {
+          "check": "Printed docket",
+          "gate": true,
+          "passed": true,
+          "delta": 0,
+          "detail": "Docket '0714053395' is printed in the text; no decoded barcode available to cross-check."
+        },
+        {
+          "check": "Image assets",
+          "gate": false,
+          "passed": true,
+          "delta": 0,
+          "detail": "Shares 1 artwork asset(s) with the real samples: 5152387e59253915."
+        },
+        {
+          "check": "Tf operators",
+          "gate": false,
+          "passed": true,
+          "delta": 0,
+          "detail": "Tf operators is outside real range: got 460, real 472..472."
+        },
+        {
+          "check": "Tj operators",
+          "gate": false,
+          "passed": true,
+          "delta": 0,
+          "detail": "Tj operators is outside real range: got 446, real 6988..6988."
+        },
+        {
+          "check": "TJ operators",
+          "gate": false,
+          "passed": true,
+          "delta": 0,
+          "detail": "TJ operators is within real range: got 0, real 0..0."
+        },
+        {
+          "check": "Fill operators",
+          "gate": false,
+          "passed": true,
+          "delta": 0,
+          "detail": "Fill operators is outside real range: got 480, real 540..540."
+        },
+        {
+          "check": "Rect operators",
+          "gate": false,
+          "passed": true,
+          "delta": 0,
+          "detail": "Rect operators is outside real range: got 456, real 424..424."
+        },
+        {
+          "check": "Image draw ops",
+          "gate": false,
+          "passed": true,
+          "delta": 0,
+          "detail": "Image draw ops is within real range: got 4, real 4..4."
+        },
+        {
+          "check": "Title marker",
+          "gate": false,
+          "passed": true,
+          "delta": 0,
+          "detail": "Title marker differs from real profile: got -, real sequel."
+        },
+        {
+          "check": "ModDate",
+          "gate": true,
+          "passed": false,
+          "delta": -1,
+          "detail": "ModDate is present (D:20261201132111+05'00'); the real Sequel sample carries no ModDate."
+        },
+        {
+          "check": "Incremental saves",
+          "gate": true,
+          "passed": false,
+          "delta": -1,
+          "detail": "No /Prev entries while the real Sequel sample carries incremental-save sections."
+        },
+        {
+          "check": "ReportLab fingerprint",
+          "gate": false,
+          "passed": true,
+          "delta": 0,
+          "detail": "ReportLab generator markers found (3 hit(s), comment=True); the real Sequel pipeline never emits these."
+        },
+        {
+          "check": "Metadata defaults",
+          "gate": false,
+          "passed": true,
+          "delta": 0,
+          "detail": "ReportLab-style default metadata fields present: author, keywords, subject, trapped."
+        },
+        {
+          "check": "Annotations",
+          "gate": false,
+          "passed": true,
+          "delta": 0,
+          "detail": "Annots=0, /Rotate=2 (informational)."
+        },
+        {
+          "check": "Barcode text matches",
+          "gate": false,
+          "passed": true,
+          "delta": 0,
+          "detail": "Barcode decoder was unavailable."
+        },
+        {
+          "check": "Barcode values",
+          "gate": false,
+          "passed": true,
+          "delta": 0,
+          "detail": "Barcode count is within real range: count=0, formats=-."
+        },
+        {
+          "check": "Barcode contributions",
+          "gate": false,
+          "passed": true,
+          "delta": 0,
+          "detail": "Barcode contribution was not checked."
+        }
+      ],
+      "notes": [
+        "Writer chain differs from real profile: got ReportLab PDF Library - (opensource), real Qt 4.8.7.",
+        "Creator differs from real profile: got anonymous, real wkhtmltopdf 0.12.3.",
+        "PDF header differs from real profile: got %PDF-1.3, real %PDF-1.4.",
+        "Font families differ from real set: got Helvetica, Helvetica-Bold, Helvetica-BoldOblique, real NimbusSans-Bold, NimbusSans-BoldItalic, NimbusSans-Regular.",
+        "Object count is outside real range: got 13, real 47..47.",
+        "Page stream compression is outside real range: got 4, real 7..7.",
+        "Text grammar is outside real range: got 906, real 14448..14448.",
+        "Text positioning is outside real range: got 0, real 6988..6988.",
+        "Object serialization matches real profile: stub-serialization.",
+        "Graphics state differs from real profile: got absent, real gs=1810, J=501, d=501.",
+        "Non-embedded fonts differ from real set: got Helvetica, Helvetica-Bold, Helvetica-BoldOblique, real NimbusSans-Bold, NimbusSans-BoldItalic, NimbusSans-Regular \u2014 un-embedded text fonts mean editor-added text.",
+        "Embedded font programs is outside real range: got 0, real 3..3.",
+        "Page size matches real profile: 394x637.",
+        "Docket '0714053395' is printed in the text; no decoded barcode available to cross-check.",
+        "Shares 1 artwork asset(s) with the real samples: 5152387e59253915.",
+        "Tf operators is outside real range: got 460, real 472..472.",
+        "Tj operators is outside real range: got 446, real 6988..6988.",
+        "TJ operators is within real range: got 0, real 0..0.",
+        "Fill operators is outside real range: got 480, real 540..540.",
+        "Rect operators is outside real range: got 456, real 424..424.",
+        "Image draw ops is within real range: got 4, real 4..4.",
+        "Title marker differs from real profile: got -, real sequel.",
+        "ModDate is present (D:20261201132111+05'00'); the real Sequel sample carries no ModDate.",
+        "No /Prev entries while the real Sequel sample carries incremental-save sections.",
+        "ReportLab generator markers found (3 hit(s), comment=True); the real Sequel pipeline never emits these.",
+        "ReportLab-style default metadata fields present: author, keywords, subject, trapped.",
+        "Annots=0, /Rotate=2 (informational).",
+        "Barcode decoder was unavailable.",
+        "Barcode count is within real range: count=0, formats=-.",
+        "Barcode contribution was not checked."
+      ]
+    }
+  ]
+}

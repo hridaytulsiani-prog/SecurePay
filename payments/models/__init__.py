@@ -4,6 +4,11 @@ from .merchantinfo import MerchantInfo
 from .customerinfo import CustomerInfo
 from .orderinfo import OrderInfo
 from .checkout_session import CheckoutSession
+from .shopify_order_event import ShopifyOrderEvent
+from .storehippo_order_event import StoreHippoOrderEvent
+from .wix_order_event import WixOrderEvent
+from .shopify_pixel_hit import ShopifyPixelHit
+from .shopify_store import ShopifyStore
 from .merchant_email_verification import MerchantEmailVerification
 from .enquirydata import EnquiryData, EnquiryNote
 from .payment_lifecycle import (

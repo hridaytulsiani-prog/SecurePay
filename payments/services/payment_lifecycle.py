@@ -145,7 +145,9 @@ def _apply_success(order, event):
         _notification(order, "funds_held", "Funds held", f"Funds for order {order.merchant_order_id} are held by the payment aggregator.", PaymentNotification.CHANNEL_EMAIL, metadata)
     if order.payment_state == "FUNDS_HELD":
         transition_payment_state(order, "SETTLEMENT_ELIGIBLE", "webhook", metadata, event)
-    SettlementRecord.objects.get_or_create(order=order, defaults={"provider": event.provider, "gross_amount": order.order_amount, "eligible_at": timezone.now()})
+    # Clock starts at actual delivery + 12h, not at payment: eligible_at
+    # stays empty until a delivery scan lands (see settlement_release).
+    SettlementRecord.objects.get_or_create(order=order, defaults={"provider": event.provider, "gross_amount": order.order_amount, "eligible_at": None})
     order.order_status = "paid"
     order.save(update_fields=["order_status"])
 

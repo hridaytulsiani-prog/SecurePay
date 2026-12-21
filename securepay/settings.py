@@ -106,9 +106,34 @@ CORS_ALLOWED_ORIGINS = [
     'https://admin.escrosafe.com',
 ] + env_list('CORS_ALLOWED_ORIGINS')
 
+SHOPIFY_ORDER_WEBHOOK_SECRET = os.getenv('SHOPIFY_ORDER_WEBHOOK_SECRET', '')
+# Shared with the Shopify app's server, which saves each store's settings. Empty = API refuses all calls.
+SHOPIFY_APP_SHARED_SECRET = os.getenv('SHOPIFY_APP_SHARED_SECRET', '')
+# GoKwik API keys of one store (pilot), and that store's myshopify domain.
+GOKWIK_APP_ID = os.getenv("GOKWIK_APP_ID", "")
+GOKWIK_APP_SECRET = os.getenv("GOKWIK_APP_SECRET", "")
+GOKWIK_SHOP = os.getenv("GOKWIK_SHOP", "")
+# Shopify Flow webhook that marks a paid order as paid (one store).
+SHOPIFY_FLOW_WEBHOOK_URL = os.getenv('SHOPIFY_FLOW_WEBHOOK_URL', '')
+SHOPIFY_FLOW_WEBHOOK_TOKEN = os.getenv('SHOPIFY_FLOW_WEBHOOK_TOKEN', '')
+SHOPIFY_FLOW_MERCHANT_KEY = os.getenv('SHOPIFY_FLOW_MERCHANT_KEY', '')
+# Start the payment QR when a Cash on Delivery order is placed (its thank-you page has the
+# Pay via EscroSafe button). Set to 0 to pre-start only orders that chose the EscroSafe method.
+SHOPIFY_PREWARM_COD = os.getenv('SHOPIFY_PREWARM_COD', '1') != '0'
+# Prepaid discount % for that merchant. Empty = off.
+SHOPIFY_PREPAID_DISCOUNT_PERCENT = os.getenv('SHOPIFY_PREPAID_DISCOUNT_PERCENT', '')
+STOREHIPPO_ORDER_WEBHOOK_SECRET = os.getenv('STOREHIPPO_ORDER_WEBHOOK_SECRET', '')
+WIX_ORDER_WEBHOOK_SECRET = os.getenv('WIX_ORDER_WEBHOOK_SECRET', '')
+
 CORS_PUBLIC_ALLOW_ALL_PATH_PREFIXES = [
     '/payments/v1/checkout-sessions/',
     '/payments/v1/button-config/',
+    '/payments/v1/shopify-pixel-collect/',
+    '/payments/v1/shopify-order-webhook/',
+    '/payments/v1/storehippo-start/',
+    '/payments/v1/storehippo-order-webhook/',
+    '/payments/v1/wix-start/',
+    '/payments/v1/wix-order-webhook/',
 ]
 
 ROOT_URLCONF = 'securepay.urls'
@@ -219,7 +244,10 @@ EMAIL_HOST_PASSWORD = os.getenv('EMAIL_HOST_PASSWORD', '')
 EMAIL_USE_TLS = os.getenv('EMAIL_USE_TLS', 'true').lower() == 'true'
 EMAIL_TIMEOUT = int(os.getenv('EMAIL_TIMEOUT', '8'))
 DEFAULT_FROM_EMAIL = os.getenv('DEFAULT_FROM_EMAIL', 'SecurePay <no-reply@securepay.local>')
-REGISTER_OTP_EMAIL_ASYNC = os.getenv('REGISTER_OTP_EMAIL_ASYNC', 'true').lower() == 'true'
+# "Book a call" requests from the merchant landing page: who gets the alert email.
+# Empty = no alert email (requests still appear in the admin app).
+CALL_REQUEST_NOTIFY_EMAIL = os.getenv('CALL_REQUEST_NOTIFY_EMAIL', '')
+REGISTER_OTP_EMAIL_ASYNC =os.getenv('REGISTER_OTP_EMAIL_ASYNC', 'true').lower() == 'true'
 # TEMPORARY test bypass: when set (e.g. 123456), that code verifies any registration. Leave empty in production.
 REGISTER_OTP_BYPASS_CODE = os.getenv('REGISTER_OTP_BYPASS_CODE', '')
 ZEPTOMAIL_HOST = os.getenv('ZEPTOMAIL_HOST', 'https://cpaas.zoho.com').rstrip('/')
@@ -264,26 +292,47 @@ PAYMENT_REFUND_ADAPTER = os.getenv('PAYMENT_REFUND_ADAPTER', 'omniware')
 PAYMENT_PROVIDER = os.getenv('PAYMENT_PROVIDER', 'mock_omniware' if DEBUG else '')
 
 OMNIWARE_BASE_URL = os.getenv('OMNIWARE_BASE_URL', 'https://pgbiz.omniware.in')
-OMNIWARE_API_KEY = os.getenv('OMNIWARE_API_KEY', '')
+# Stripped: a stray space in the .env value silently fails Omniware auth.
+OMNIWARE_API_KEY = os.getenv('OMNIWARE_API_KEY', '').strip()
 OMNIWARE_SALT = os.getenv(
     'OMNIWARE_SALT',
     'local-mock-omniware-salt-not-for-production' if PAYMENT_PROVIDER == 'mock_omniware' else '',
-)
-OMNIWARE_MODE = os.getenv('OMNIWARE_MODE', 'TEST')
+).strip()
+OMNIWARE_MODE = os.getenv('OMNIWARE_MODE', 'LIVE')
+# Tab order on the hosted page follows this list; UPI first keeps it preselected.
+OMNIWARE_PAYMENT_OPTIONS = os.getenv('OMNIWARE_PAYMENT_OPTIONS', 'upi,cc,nb,w,atm,dp')
 OMNIWARE_ENCRYPTION_KEY = os.getenv('OMNIWARE_ENCRYPTION_KEY', '')
 OMNIWARE_DECRYPTION_KEY = os.getenv('OMNIWARE_DECRYPTION_KEY', '')
 OMNIWARE_WEBHOOK_SECRET = os.getenv('OMNIWARE_WEBHOOK_SECRET', '')
 OMNIWARE_PARTNER_ACCESS_TOKEN = os.getenv('OMNIWARE_PARTNER_ACCESS_TOKEN', '1234')
 OMNIWARE_PAYMENT_URL_ENDPOINT = os.getenv('OMNIWARE_PAYMENT_URL_ENDPOINT', '/v2/getpaymentrequesturl')
+# Omniware's current flow: per-order UPI intent + QR (mail from Rohith N.,
+# replaces the getpaymentrequesturl hosted page). Mail shortens it to
+# v2/getpaymentrequestintent; the guide's full path is below.
+OMNIWARE_PAYMENT_INTENT_ENDPOINT = os.getenv('OMNIWARE_PAYMENT_INTENT_ENDPOINT', '/v2/getpaymentrequestintenturl')
+OMNIWARE_PAYMENT_REQUEST_ENDPOINT = os.getenv('OMNIWARE_PAYMENT_REQUEST_ENDPOINT', '/v2/paymentrequest')
 OMNIWARE_PAYMENT_STATUS_ENDPOINT = os.getenv('OMNIWARE_PAYMENT_STATUS_ENDPOINT', '/v2/paymentstatus')
 OMNIWARE_REFUND_ENDPOINT = os.getenv('OMNIWARE_REFUND_ENDPOINT', '/v2/refundrequest')
 OMNIWARE_REFUND_STATUS_ENDPOINT = os.getenv('OMNIWARE_REFUND_STATUS_ENDPOINT', '/v2/refundstatus')
 OMNIWARE_SPLIT_ENDPOINT = os.getenv('OMNIWARE_SPLIT_ENDPOINT', '/v2/splitsettlementrequest')
+OMNIWARE_SPLIT_INFO_FIELD = os.getenv('OMNIWARE_SPLIT_INFO_FIELD', 'split_info')
+OMNIWARE_SPLIT_PERCENT = os.getenv('OMNIWARE_SPLIT_PERCENT', '100')
+OMNIWARE_SPLIT_MOCK = os.getenv('OMNIWARE_SPLIT_MOCK', 'false').strip().lower() == 'true'
+# Hours after actual delivery before the split call may fire. The 12-hour
+# window is the buyer's issue-confirmation period: no issue flagged in this
+# window means the timer auto-splits; any return/cancel flag stops it.
+SETTLEMENT_CONFIRMATION_HOURS = int(os.getenv('SETTLEMENT_CONFIRMATION_HOURS', '12'))
 OMNIWARE_SETTLEMENT_ENDPOINT = os.getenv('OMNIWARE_SETTLEMENT_ENDPOINT', '/v2/getsettlements')
 OMNIWARE_SETTLEMENT_DETAILS_ENDPOINT = os.getenv('OMNIWARE_SETTLEMENT_DETAILS_ENDPOINT', '/v2/getsettlementdetails')
 OMNIWARE_ADD_VENDOR_ENDPOINT = os.getenv('OMNIWARE_ADD_VENDOR_ENDPOINT', '/v2/addvendor')
 OMNIWARE_MODIFY_VENDOR_ENDPOINT = os.getenv('OMNIWARE_MODIFY_VENDOR_ENDPOINT', '/v2/modifyvendor')
 OMNIWARE_VENDOR_STATUS_ENDPOINT = os.getenv('OMNIWARE_VENDOR_STATUS_ENDPOINT', '/v2/vendorstatus')
+# Vendor KYC approval mail: sent automatically after every addvendor/modify.
+# OMNIWARE_KYC_CC takes Rohith (Omniware partnerships); OMNIWARE_KYC_FROM
+# falls back to DEFAULT_FROM_EMAIL when empty.
+OMNIWARE_KYC_TO = os.getenv('OMNIWARE_KYC_TO', 'support@omniware.in')
+OMNIWARE_KYC_CC = os.getenv('OMNIWARE_KYC_CC', '')
+OMNIWARE_KYC_FROM = os.getenv('OMNIWARE_KYC_FROM', '')
 
 TRACKING_PROVIDER = os.getenv('TRACKING_PROVIDER', 'trackparcel')
 TRACKPARCEL_BASE_URL = os.getenv('TRACKPARCEL_BASE_URL', 'https://www.trackparcel.in')

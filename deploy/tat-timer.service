@@ -1,0 +1,14 @@
+[Unit]
+Description=EscroSafe TAT scanner (delivery + 12h split timer, every 4h in-process loop)
+After=network.target
+
+[Service]
+Type=simple
+User=www-data
+WorkingDirectory=/opt/SecurePay/SecurePay
+ExecStart=/opt/SecurePay/.venv/bin/python manage.py process_due_releases --loop --interval-hours 4
+Restart=always
+RestartSec=60
+
+[Install]
+WantedBy=multi-user.target

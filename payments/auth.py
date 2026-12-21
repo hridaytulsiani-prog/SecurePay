@@ -37,7 +37,8 @@ from django.utils import timezone
 from payments.models.merchantinfo import MerchantInfo
 
 
-TOKEN_TTL_SECONDS = 10 * 60  # 10 minutes; keep in sync with the merchant client's idle timeout.
+# The browser forgets the login when it closes. This only clears unused sessions from the server.
+TOKEN_TTL_SECONDS = 7 * 24 * 60 * 60  # 7 days since the last request
 
 
 def merchant_access_is_blocked(merchant):
@@ -136,11 +137,7 @@ def _normalize_session_token(merchant_id, auth_token):
 def _verify_session_token_and_refresh(merchant_id, auth_token):
     """Check Redis for `merchant_{id}:{token}`, and — this is the important
     part — reset its TTL back to TOKEN_TTL_SECONDS on every successful check.
-    This is what makes the 5-minute TTL behave like an *idle* timeout rather
-    than a hard 5-minutes-after-login expiry: as long as the merchant keeps
-    making requests at least once every 5 minutes, the session never expires;
-    stop for 5+ minutes and the key falls out of Redis on its own (Redis
-    handles the actual expiry — nothing here runs a cleanup job)."""
+    So the TTL counts from the last request, not from login. Redis removes the key by itself."""
     redis_key = f"merchant_{merchant_id}:{auth_token}"
     try:
         if cache.get(redis_key) is None:

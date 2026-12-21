@@ -50,6 +50,7 @@ SUPPORTED_COURIERS = {
     "delhivery": "Delhivery",
     "dtdc": "DTDC",
     "ekart": "Ekart",
+    "sequel": "Sequel",
     "shadowfax": "Shadowfax",
     "shiprocket": "Shiprocket",
     "xpressbees": "Xpressbees",
@@ -438,7 +439,6 @@ class LoginMerchant(APIView):
         response.set_cookie(
             key="token",
             value=combined_token,
-            max_age=TOKEN_TTL_SECONDS,
             samesite="Lax",
             path="/",
         )

@@ -21,6 +21,7 @@ from .v1.create_merchant import (
 )
 from .v1.kyc import MerchantKYCView
 from .v1.policy import MerchantPolicyView
+from .v1.branding import MerchantBrandingView
 
 urlpatterns = [
     path("store/", TemplateView.as_view(template_name="merchant/static/index.html"), name="store"),
@@ -35,6 +36,7 @@ urlpatterns = [
     path('courier-preferences/', MerchantCourierPreferences.as_view(), name='merchant_courier_preferences'),
     path('kyc/', MerchantKYCView.as_view(), name='merchant_kyc'),
     path('policy/', MerchantPolicyView.as_view(), name='merchant_policy'),
+    path('branding/', MerchantBrandingView.as_view(), name='merchant_branding'),
     path('issues/', MerchantIssues.as_view(), name='merchant_issues'),
     path('issues/<int:issue_id>/', MerchantIssueDetail.as_view(), name='merchant_issue_detail'),
     path('issues/<int:issue_id>/messages/', MerchantIssueMessages.as_view(), name='merchant_issue_messages'),

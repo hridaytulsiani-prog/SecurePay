@@ -25,6 +25,7 @@ from typing import Optional
 _KNOWN_CARRIERS = [
     "Blue Dart", "Bluedart", "Delhivery", "Xpressbees", "Ekart", "DTDC",
     "Shadowfax", "Ecom Express", "Ekart Logistics", "India Post", "Gati",
+    "Sequel",
     "Trackon", "Aramex", "FedEx", "Smartr", "Amazon Shipping", "Amazon",
     "Wow Express", "Professional Couriers",
 ]

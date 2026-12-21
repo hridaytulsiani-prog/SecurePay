@@ -107,6 +107,7 @@ class SettlementRecord(models.Model):
     order = models.OneToOneField("payments.OrderInfo", on_delete=models.CASCADE, related_name="settlement_record")
     provider = models.CharField(max_length=64)
     settlement_id = models.CharField(max_length=255, blank=True, default="")
+    bank_reference = models.CharField(max_length=100, blank=True, default="")
     status = models.CharField(max_length=16, default=STATUS_PENDING)
     gross_amount = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
     fee_amount = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)

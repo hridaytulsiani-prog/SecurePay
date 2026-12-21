@@ -8,6 +8,11 @@ class PdfValidationRecord(models.Model):
         ("not_approved", "Not Approved"),
     ]
 
+    LABEL_TYPE_CHOICES = [
+        ("normal", "Normal"),
+        ("return", "Return"),
+    ]
+
     id = models.AutoField(primary_key=True)
     merchant = models.ForeignKey('payments.MerchantInfo', on_delete=models.CASCADE, null=True, blank=True)
     file_name = models.CharField(max_length=255)
@@ -20,6 +25,7 @@ class PdfValidationRecord(models.Model):
     courier_partner = models.CharField(max_length=128, blank=True, null=True)
     awb = models.CharField(max_length=128, blank=True, null=True)
     order_id = models.CharField(max_length=128, blank=True, null=True)
+    label_type = models.CharField(max_length=16, choices=LABEL_TYPE_CHOICES, default="normal", db_index=True)
     details = models.JSONField(default=dict)
     uploaded_at = models.DateTimeField(auto_now_add=True)
 

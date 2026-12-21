@@ -437,8 +437,70 @@ class ShipmentListView(View):
         except ValueError:
             page = 1
         q = (request.GET.get('q') or '').strip().lower()
+        returned_only = str(request.GET.get('returned_only') or '').strip().lower() in ('1', 'true', 'yes')
 
-        all_shipments = OrderInfo.objects.filter(merchant_id=token_merchant_id).values('merchant_order_id', 'pa_order_id', 'order_date', 'order_status', 'payment_state', 'order_amount', 'order_currency', 'customer_info__customer_name', 'customer_info__customer_email', 'customer_info__customer_phone', 'shipment_id__awb', 'shipment_id__courier', 'shipment_id__status', 'pa_payment_id').order_by('-order_date')
+        all_shipments = OrderInfo.objects.filter(merchant_id=token_merchant_id).values('merchant_order_id', 'pa_order_id', 'order_date', 'order_status', 'payment_state', 'order_amount', 'order_currency', 'customer_info__customer_name', 'customer_info__customer_email', 'customer_info__customer_phone', 'shipment_id__awb', 'shipment_id__courier', 'shipment_id__status', 'pa_payment_id', 'settlement_record__status', 'settlement_record__settlement_id', 'settlement_record__bank_reference', 'settlement_record__net_amount', 'settlement_record__settled_at', 'settlement_record__eligible_at').order_by('-order_date')
+        if returned_only:
+            # Returned orders: orders linked to a forwarded wrong-item or
+            # damaged customer issue that the merchant has accepted.
+            from adminpanel.models import CustomerIssue, CustomerIssueMessage
+
+            forwarded_issue_ids = set(
+                PaymentNotification.objects.filter(
+                    merchant_id=token_merchant_id,
+                    channel=PaymentNotification.CHANNEL_DASHBOARD,
+                    event_type='customer_issue_forwarded',
+                ).values_list('metadata__customer_issue_id', flat=True)
+            )
+            forwarded_issue_ids.discard(None)
+            accepted_issue_ids = set(
+                CustomerIssueMessage.objects.filter(
+                    issue_id__in=forwarded_issue_ids,
+                    sender=CustomerIssueMessage.SENDER_MERCHANT,
+                    channel=CustomerIssueMessage.CHANNEL_MERCHANT,
+                    body__startswith="Accepted issue:",
+                ).values_list("issue_id", flat=True)
+            )
+            if forwarded_issue_ids and accepted_issue_ids:
+                return_refs = {
+                    str(ref).strip().lower()
+                    for ref in CustomerIssue.objects.filter(
+                        id__in=forwarded_issue_ids & accepted_issue_ids,
+                        issue_type__in=['wrong_item', 'damaged'],
+                    ).values_list('order_ref', flat=True)
+                    if ref
+                }
+            else:
+                return_refs = set()
+            all_shipments = [
+                s for s in all_shipments
+                if str(s.get('merchant_order_id') or '').strip().lower() in return_refs
+                or str(s.get('pa_order_id') or '').strip().lower() in return_refs
+                or str(s.get('shipment_id__awb') or '').strip().lower() in return_refs
+            ]
+
+        if returned_only:
+            from tracking.models.return_shipment import ReturnShipment
+            order_ids = [s.get('merchant_order_id') for s in all_shipments if s.get('merchant_order_id')]
+            returns_by_order = {}
+            if order_ids:
+                for rs in ReturnShipment.objects.filter(order__merchant_order_id__in=set(order_ids)).exclude(status=ReturnShipment.STATUS_CANCELLED).select_related("order").order_by("-created_at"):
+                    key = rs.order.merchant_order_id
+                    if key and key not in returns_by_order:
+                        returns_by_order[key] = rs
+            for s in all_shipments:
+                rs = returns_by_order.get(s.get("merchant_order_id"))
+                s["return_shipment"] = (
+                    {
+                        "awb": rs.awb or "",
+                        "courier": rs.courier or "",
+                        "status": rs.status or "",
+                        "pickup_date": rs.pickup_date.isoformat() if rs.pickup_date else "",
+                        "delivered_at": rs.delivered_at.isoformat() if rs.delivered_at else "",
+                    }
+                    if rs is not None
+                    else None
+                )
         # simple filtering by q (match awb, courier, or order id)
         if q:
             filtered = [s for s in all_shipments if q in (s.get('shipment_id__awb','') + s.get('shipment_id__courier','') + s.get('merchant_order_id','') + s.get('pa_order_id','')).lower()]
@@ -788,6 +850,11 @@ class MerchantForwardedCustomerIssueListView(View):
                 continue
             order = notification.order
             shipment = order.shipment_id if order else None
+            return_shipment = None
+            if order is not None:
+                return_shipment = (
+                    order.return_shipments.exclude(status="cancelled").order_by("-created_at").first()
+                )
             results.append(
                 {
                     "id": issue.id,
@@ -799,6 +866,19 @@ class MerchantForwardedCustomerIssueListView(View):
                     "awb": getattr(shipment, "awb", "") or "",
                     "courier": getattr(shipment, "courier", "") or "",
                     "delivery_status": getattr(shipment, "status", "") or "",
+                    "return_verified": issue.return_verified,
+                    "return_verdict": issue.return_verdict or "",
+                    "return_shipment": (
+                        {
+                            "awb": return_shipment.awb or "",
+                            "courier": return_shipment.courier or "",
+                            "status": return_shipment.status,
+                            "pickup_date": return_shipment.pickup_date.isoformat() if return_shipment.pickup_date else "",
+                            "delivered_at": return_shipment.delivered_at.isoformat() if return_shipment.delivered_at else "",
+                        }
+                        if return_shipment is not None
+                        else None
+                    ),
                     "customer_name": issue.customer_name,
                     "issue_type": issue.issue_type,
                     "issue_type_label": issue.get_issue_type_display(),
@@ -853,6 +933,71 @@ class MerchantForwardedCustomerIssueListView(View):
             )
 
         return JsonResponse({"results": results, "total": len(results)})
+
+
+
+
+def _send_return_acceptance_email(issue, order):
+    """Email the customer when a merchant accepts a wrong-order return request.
+
+    Acceptance only records agreement and triggers this email - it never
+    moves money or calls the refund API. The refund happens later, after
+    the merchant receives and verifies the returned goods.
+    """
+    customer_email = (issue.customer_email or "").strip()
+    if not customer_email:
+        logger.warning("Return acceptance email skipped for issue %s: no customer email", issue.reference)
+        return False
+    merchant = order.merchant if order is not None and order.merchant_id else None
+    order_id = order.merchant_order_id if order is not None else issue.order_ref
+    merchant_name = merchant.merchant_name if merchant else "The merchant"
+    subject = f"Your return request was accepted - Order {order_id}"
+    body_lines = [
+        f"Hi {issue.customer_name or 'there'},"
+        "",
+        f"{merchant_name} has accepted your return request for order {order_id} "
+        f"(issue reference {issue.reference}).",
+        "",
+        "EscroSafe will contact you shortly to arrange the return pickup. "
+        "Your refund is released after the merchant receives and verifies the returned item.",
+        "",
+        "EscroSafe Support",
+    ]
+    body = "\n".join(body_lines)
+    notification = None
+    if merchant is not None:
+        notification, _ = PaymentNotification.objects.get_or_create(
+            dedupe_key=f"CUSTOMER:return_accepted:{issue.id}",
+            defaults={
+                "merchant": merchant,
+                "order": order,
+                "event_type": "customer_return_accepted",
+                "channel": PaymentNotification.CHANNEL_EMAIL,
+                "title": subject,
+                "message": body,
+                "status": PaymentNotification.STATUS_PENDING,
+                "metadata": {
+                    "customer_issue_id": issue.id,
+                    "issue_reference": issue.reference,
+                    "order_id": order_id,
+                },
+            },
+        )
+        if notification.status == PaymentNotification.STATUS_SENT:
+            return True
+    try:
+        send_mail(subject, body, getattr(settings, "DEFAULT_FROM_EMAIL", None), [customer_email], fail_silently=False)
+    except Exception:
+        logger.exception("Return acceptance email failed for issue %s", issue.id)
+        if notification is not None:
+            notification.status = PaymentNotification.STATUS_FAILED
+            notification.save(update_fields=["status", "updated_at"])
+        return False
+    if notification is not None:
+        notification.status = PaymentNotification.STATUS_SENT
+        notification.sent_at = timezone.now()
+        notification.save(update_fields=["status", "sent_at", "updated_at"])
+    return True
 
 
 @method_decorator(csrf_exempt, name="dispatch")
@@ -914,8 +1059,273 @@ class MerchantForwardedCustomerIssueMessageView(View):
                 content_type=(getattr(upload, "content_type", "") or "")[:100],
             )
 
+
+        if body.startswith("Accepted issue:") and issue.issue_type == "wrong_item":
+            # Return acceptance only records agreement (and emails the customer)
+            # - it never moves money or calls the refund API.
+            try:
+                _send_return_acceptance_email(issue, notification.order)
+            except Exception:
+                logger.exception("Return acceptance email failed for issue %s", issue.id)
+
         if issue.status == CustomerIssue.STATUS_RESOLVED:
             issue.status = CustomerIssue.STATUS_IN_PROGRESS
             issue.save(update_fields=["status", "updated_at"])
 
         return JsonResponse({"ok": True, "message_id": message.id}, status=201)
+
+
+@method_decorator(csrf_exempt, name="dispatch")
+class MerchantReturnVerifyView(View):
+    """Merchant verifies returned goods; a correct verdict on a delivered return triggers the refund."""
+
+    def post(self, request, issue_id):
+        auth_token = _get_auth_token_from_request(request)
+        merchant_id = get_merchant_id_from_token(auth_token)
+        if merchant_id is None:
+            return JsonResponse({"error": "Invalid or expired merchant token"}, status=401)
+
+        notification = PaymentNotification.objects.filter(
+            merchant_id=merchant_id,
+            channel=PaymentNotification.CHANNEL_DASHBOARD,
+            event_type="customer_issue_forwarded",
+            metadata__customer_issue_id=issue_id,
+        ).first()
+        if notification is None:
+            return JsonResponse({"error": "Customer issue not found."}, status=404)
+
+        from adminpanel.models import CustomerIssue
+
+        issue = CustomerIssue.objects.filter(id=issue_id).first()
+        if issue is None:
+            return JsonResponse({"error": "Customer issue not found."}, status=404)
+        if issue.issue_type != "wrong_item":
+            return JsonResponse({"error": "Only wrong-item returns can be verified here."}, status=400)
+
+        order = notification.order
+        if order is None or order.merchant_id != merchant_id:
+            return JsonResponse({"error": "Order not found for this merchant."}, status=404)
+
+        verdict = str(request.POST.get("verdict") or "").strip().lower()
+        if verdict not in ("correct", "incorrect"):
+            return JsonResponse({"error": "Verdict must be correct or incorrect."}, status=400)
+
+        if issue.return_verified:
+            return JsonResponse({"ok": True, "already_verified": True, "verdict": issue.return_verdict})
+
+        from tracking.models.return_shipment import ReturnShipment
+
+        shipment = (
+            ReturnShipment.objects.filter(order=order)
+            .exclude(status=ReturnShipment.STATUS_CANCELLED)
+            .order_by("-created_at")
+            .first()
+        )
+        if shipment is None or shipment.status != ReturnShipment.STATUS_DELIVERED:
+            return JsonResponse({"error": "The return has not been delivered yet."}, status=400)
+
+        issue.return_verified = True
+        issue.return_verdict = verdict
+        issue.return_verified_at = timezone.now()
+        issue.save(update_fields=["return_verified", "return_verdict", "return_verified_at", "updated_at"])
+
+        refund = None
+        if verdict == "correct":
+            from payments.services.refunds import create_common_refund
+
+            try:
+                refund_request = create_common_refund(
+                    order,
+                    reason="Return verified by merchant: correct item received back.",
+                    submit=True,
+                    actor_display=f"merchant:{merchant_id}",
+                    actor_role="Merchant",
+                    return_verified=True,
+                )
+            except ValueError as exc:
+                return JsonResponse({"error": str(exc)}, status=400)
+            refund = {
+                "reference": refund_request.refund_reference,
+                "status": refund_request.status,
+                "amount": str(refund_request.amount),
+            }
+
+        return JsonResponse({"ok": True, "verified": True, "verdict": verdict, "refund": refund})
+
+
+@method_decorator(csrf_exempt, name="dispatch")
+class MerchantOrderCustomerMailsView(View):
+    """Mails sent TO the customer about one of the merchant's orders (the return case).
+
+    GET /payments/v1/orders/<order_key>/customer-mails/
+    """
+
+    def get(self, request, order_key, *args, **kwargs):
+        from django.db.models import Q
+
+        auth_token = _get_auth_token_from_request(request)
+        merchant_id = get_merchant_id_from_token(auth_token)
+        if merchant_id is None:
+            return JsonResponse({"error": "Invalid or expired merchant token"}, status=401)
+
+        order = (
+            OrderInfo.objects.filter(merchant_id=merchant_id)
+            .filter(Q(merchant_order_id=order_key) | Q(pa_order_id=order_key))
+            .select_related("customer_info", "merchant")
+            .order_by("-order_date")
+            .first()
+        )
+        if order is None:
+            return JsonResponse({"error": "Order not found."}, status=404)
+
+        customer = order.customer_info
+        customer_name = (getattr(customer, "customer_name", "") or "").strip() or "Customer"
+        customer_email = (getattr(customer, "customer_email", "") or "").strip()
+        mails = []
+
+        # Recorded customer emails (e.g. the return-acceptance email sent when
+        # the merchant accepts a wrong-item return request).
+        for note in PaymentNotification.objects.filter(
+            merchant_id=merchant_id, order=order, channel=PaymentNotification.CHANNEL_EMAIL
+        ).order_by("created_at"):
+            mails.append(
+                {
+                    "id": f"email-{note.id}",
+                    "kind": "email",
+                    "subject": note.title,
+                    "body": note.message,
+                    "to": customer_email,
+                    "sent_at": note.sent_at.isoformat() if note.sent_at else None,
+                    "status": note.status,
+                    "issue_reference": (note.metadata or {}).get("issue_reference", ""),
+                }
+            )
+
+        # Return-pickup-arranged mail: only the shipment facts are stored, so
+        # the mail is rebuilt from them (same wording the flow sends).
+        from adminpanel.models import CustomerIssue
+
+        refs = [order.merchant_order_id, order.pa_order_id]
+        issue = (
+            CustomerIssue.objects.filter(
+                order_ref__in=[ref for ref in refs if ref],
+                issue_type__in=["wrong_item", "damaged"],
+            )
+            .order_by("-created_at")
+            .first()
+        )
+        shipment = order.return_shipments.exclude(status="cancelled").order_by("-created_at").first()
+        if shipment is not None and shipment.pickup_date and customer_email:
+            pickup_text = timezone.localtime(shipment.pickup_date).strftime("%d %b %Y, %I:%M %p")
+            lines = [
+                f"Hi {customer_name},",
+                "",
+                f"The merchant has accepted your return request for order {order.merchant_order_id}.",
+            ]
+            if issue is not None:
+                lines.append(f"Your issue reference is {issue.reference}.")
+            lines.extend(
+                [
+                    "",
+                    f"Our courier partner ({shipment.courier or 'the assigned courier'}) will pick up the item on "
+                    f"{pickup_text}.",
+                    "Please keep the item packed and ready, and share the pickup OTP if the courier asks for one.",
+                    "",
+                    "EscroSafe Support",
+                ]
+            )
+            arranged_at = None
+            for entry in shipment.history or []:
+                if str((entry or {}).get("status") or "") == "PICKUP_SCHEDULED":
+                    arranged_at = (entry or {}).get("ts")
+                    break
+            mails.append(
+                {
+                    "id": f"pickup-{shipment.id}",
+                    "kind": "pickup_arranged",
+                    "subject": f"Return pickup arranged for your order {order.merchant_order_id}",
+                    "body": "\n".join(lines),
+                    "to": customer_email,
+                    "sent_at": arranged_at or (shipment.updated_at.isoformat() if shipment.updated_at else None),
+                    "status": "SENT",
+                    "issue_reference": issue.reference if issue is not None else "",
+                }
+            )
+
+        mails.sort(key=lambda item: item.get("sent_at") or "", reverse=True)
+        return JsonResponse(
+            {
+                "order_id": order.merchant_order_id,
+                "customer_name": customer_name,
+                "customer_email": customer_email,
+                "mails": mails,
+                "total": len(mails),
+            }
+        )
+
+
+@method_decorator(csrf_exempt, name="dispatch")
+class MerchantOrderDeleteView(View):
+    """Permanently delete one of the logged-in merchant's orders.
+
+    POST /payments/v1/orders/<order_key>/delete/
+
+    Removes the order together with its payment attempts, events, ledger entries,
+    notifications, refund request and settlement record, and the shipment/tracking
+    snapshot when no other order uses it (same cascade as the delete_orders command).
+    """
+
+    def post(self, request, order_key, *args, **kwargs):
+        from django.db import transaction
+        from django.db.models import ProtectedError, Q
+        from payments.models import (
+            PaymentAttempt,
+            PaymentEvent,
+            PaymentLedgerEntry,
+            PaymentStateTransition,
+        )
+
+        auth_token = _get_auth_token_from_request(request)
+        merchant_id = get_merchant_id_from_token(auth_token)
+        if merchant_id is None:
+            return JsonResponse({"error": "Invalid or expired merchant token"}, status=401)
+
+        order = (
+            OrderInfo.objects.filter(merchant_id=merchant_id)
+            .filter(Q(merchant_order_id=order_key) | Q(pa_order_id=order_key))
+            .order_by("-order_date")
+            .first()
+        )
+        if order is None:
+            return JsonResponse({"error": "Order not found."}, status=404)
+
+        label = order.merchant_order_id or order.pa_order_id or str(order.id)
+        shipment = order.shipment_id
+        try:
+            with transaction.atomic():
+                PaymentAttempt.objects.filter(order=order).delete()
+                PaymentEvent.objects.filter(order=order).delete()
+                PaymentStateTransition.objects.filter(order=order).delete()
+                PaymentLedgerEntry.objects.filter(order=order).delete()
+                PaymentNotification.objects.filter(order=order).delete()
+                for relation in ("refund_request", "settlement_record"):
+                    try:
+                        related = getattr(order, relation)
+                    except Exception:
+                        related = None
+                    if related is not None:
+                        related.delete()
+                order.delete()
+                if shipment is not None and not OrderInfo.objects.filter(shipment_id=shipment).exists():
+                    try:
+                        snapshot = shipment.tracking_snapshot
+                    except Exception:
+                        snapshot = None
+                    if snapshot is not None:
+                        snapshot.delete()
+                    shipment.delete()
+        except ProtectedError:
+            return JsonResponse({"error": "This order has linked records and cannot be deleted."}, status=409)
+
+        logger.info("Merchant %s deleted order %s", merchant_id, label)
+        return JsonResponse({"ok": True, "deleted": label})

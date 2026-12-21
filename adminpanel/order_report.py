@@ -24,6 +24,7 @@ from payments.models.enquirydata import EnquiryData, EnquiryNote
 from payments.models.payment_lifecycle import PaymentLedgerEntry, PaymentStateTransition
 from tracking.models.delhivery_verification_decision import DelhiveryVerificationDecision
 from tracking.models.pdf_validation import PdfValidationRecord
+from tracking.models.return_shipment import ReturnShipment
 from tracking.models.tracking_snapshot import TrackingSnapshot
 
 MAX_RAW_CHARS = 8000
@@ -307,6 +308,31 @@ def build_order_report(issue_type, order, snapshot_row=None):
             if isinstance(item, dict)
         ]
 
+    # Reverse-logistics leg for the same order: a normal order that the
+    # customer sends back gets a second, separate AWB. The newest
+    # non-cancelled return shipment is the live one; older/cancelled legs
+    # are only counted.
+    return_shipments = list(
+        ReturnShipment.objects.filter(order=order).exclude(status=ReturnShipment.STATUS_CANCELLED).order_by("-created_at", "-id")
+    )
+    live_return = return_shipments[0] if return_shipments else None
+    return_leg = None
+    if live_return is not None:
+        return_leg = {
+            "awb": live_return.awb or "",
+            "courier": live_return.courier or "",
+            "status": live_return.status or "",
+            "pickup_date": _iso(live_return.pickup_date),
+            "delivered_at": _iso(live_return.delivered_at),
+            "created_at": _iso(live_return.created_at),
+            "history": [
+                {"time": item.get("ts"), "status": item.get("status"), "note": item.get("note", "")}
+                for item in (live_return.history or [])[-20:]
+                if isinstance(item, dict)
+            ],
+            "past_leg_count": max(len(return_shipments) - 1, 0),
+        }
+
     label_filter = Q(order_id__in=keys)
     if awb:
         label_filter |= Q(awb=awb)
@@ -480,6 +506,7 @@ def build_order_report(issue_type, order, snapshot_row=None):
             "address": customer.customer_address,
             "enquiries": enquiries,
         },
+        "return_shipment": return_leg,
         "payment": {"transitions": transitions, "ledger": ledger},
     }
 

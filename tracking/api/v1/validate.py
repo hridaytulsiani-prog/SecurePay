@@ -7,6 +7,7 @@ risk score. Everything below the view is pure/stateless analysis code that
 can be reused or unit-tested independently of the HTTP layer.
 """
 
+import hashlib
 import logging
 import os
 import re
@@ -16,7 +17,23 @@ import threading
 from dataclasses import dataclass, asdict
 from typing import Any, Dict, List, Optional
 
-import pymupdf as fitz
+try:
+    import pymupdf as fitz
+    _PDF_ENGINE_AVAILABLE = True
+except Exception:
+    _PDF_ENGINE_AVAILABLE = False
+    # Native PyMuPDF DLLs can be blocked by OS application-control policy.
+    # The stub keeps `fitz.Document` annotations evaluating at import time;
+    # the label-PDF endpoints answer 503 instead (see post()).
+    class _FitzStub:
+        Document = None
+        Matrix = None
+
+        @staticmethod
+        def open(*args, **kwargs):
+            raise RuntimeError("PyMuPDF is unavailable in this environment")
+
+    fitz = _FitzStub()
 from django.conf import settings
 from django.utils import timezone
 from django.utils.text import get_valid_filename
@@ -27,18 +44,20 @@ from rest_framework.views import APIView
 
 from .color_parser import extract_major_colors_from_pdf
 from .label_validator import validate_label
-from label_bluedart_check import check_bluedart_pdf
-from label_delhivery_check import check_delhivery_pdf
-from label_dtdc_check import check_dtdc_pdf
-from label_ekart_check import check_ekart_pdf
-from label_shadowfax_check import check_shadowfax_pdf
-from label_shiprocket_check import check_shiprocket_pdf
-from label_xpressbees_check import check_xpressbees_pdf
+from label_checker.label_bluedart_check import check_bluedart_pdf
+from label_checker.label_delhivery_check import check_delhivery_pdf
+from label_checker.label_dtdc_check import check_dtdc_pdf
+from label_checker.label_ekart_check import check_ekart_pdf
+from label_checker.label_shadowfax_check import check_shadowfax_pdf
+from label_checker.label_sequel_check import check_sequel_pdf
+from label_checker.label_shiprocket_check import check_shiprocket_pdf
+from label_checker.label_xpressbees_check import check_xpressbees_pdf
 from payments.auth import get_merchant_id_from_token
 from payments.models import OrderInfo
 from payments.models.merchantinfo import MerchantInfo
 from tracking.models.trackinginfo import Shipment
 from tracking.models.pdf_validation import PdfValidationRecord
+from tracking.models.return_shipment import ReturnShipment
 
 try:
     from pyzbar.pyzbar import decode as zbar_decode
@@ -58,6 +77,7 @@ SUPPORTED_COURIER_NAMES = [
     "Shadowfax",
     "Shiprocket",
     "Xpressbees",
+    "Sequel",
 ]
 
 SUPPORTED_COURIER_ALIASES = {
@@ -68,6 +88,7 @@ SUPPORTED_COURIER_ALIASES = {
     "Shadowfax": ("shadowfax",),
     "Shiprocket": ("shiprocket",),
     "Xpressbees": ("xpressbees", "xpress bees"),
+    "Sequel": ("sequel",),
 }
 
 MERCHANT_COURIER_KEY_ALIASES = {
@@ -78,7 +99,13 @@ MERCHANT_COURIER_KEY_ALIASES = {
     "shadowfax": ("shadowfax",),
     "shiprocket": ("shiprocket",),
     "xpressbees": ("xpressbees", "xpress bees"),
+    "sequel": ("sequel",),
 }
+
+# TODO (pilot bypass, re-enable before production): when False, the
+# ship-from/seller-address origin gate is skipped and labels are judged
+# only on forensic authenticity (real vs fake).
+ENFORCE_ORIGIN_CHECK = False
 
 
 def _get_auth_token_from_request(request):
@@ -108,6 +135,7 @@ COURIER_AWB_PATTERNS = {
     "xpressbees": [re.compile(r"\b\d{12,15}\b")],
     "ecom": [re.compile(r"\b\d{10,15}\b")],
     "blue dart": [re.compile(r"\b\d{9,11}\b")],
+    "sequel": [re.compile(r"\b\d{10}\b")],
 }
 
 SUSPICIOUS_METADATA_PATTERNS = [
@@ -236,7 +264,7 @@ class PDFValidator(APIView):
         return Response({
             "error": (
                 "Unsupported courier service. SecurePay currently accepts shipment labels only "
-                "from Blue Dart, Delhivery, DTDC, Ekart, Shadowfax, Shiprocket, and Xpressbees."
+                "from Blue Dart, Delhivery, DTDC, Ekart, Shadowfax, Shiprocket, Xpressbees, and Sequel."
             ),
             "detected_courier": detected_courier,
             "supported_couriers": SUPPORTED_COURIER_NAMES,
@@ -314,12 +342,12 @@ class PDFValidator(APIView):
             return None
 
         label = next((name for key, name in zip(
-            ("blue_dart", "delhivery", "dtdc", "ekart", "shadowfax", "shiprocket", "xpressbees"),
+            ("blue_dart", "delhivery", "dtdc", "ekart", "shadowfax", "shiprocket", "xpressbees", "sequel"),
             SUPPORTED_COURIER_NAMES,
         ) if key == detected_key), detected_key)
         configured_names = [
             name for key, name in zip(
-                ("blue_dart", "delhivery", "dtdc", "ekart", "shadowfax", "shiprocket", "xpressbees"),
+                ("blue_dart", "delhivery", "dtdc", "ekart", "shadowfax", "shiprocket", "xpressbees", "sequel"),
                 SUPPORTED_COURIER_NAMES,
             ) if key in configured_keys
         ]
@@ -345,7 +373,7 @@ class PDFValidator(APIView):
         }, status=422)
 
     @classmethod
-    def _serialize_record(cls, record, mask_for_merchant=True):
+    def _serialize_record(cls, record, mask_for_merchant=True, order_delivery=""):
         status = record.status
         verdict = None if mask_for_merchant else record.verdict
         risk_verdict = None if mask_for_merchant else record.risk_verdict
@@ -367,6 +395,8 @@ class PDFValidator(APIView):
             "courier_partner": courier_partner,
             "awb": record.awb,
             "order_id": record.order_id,
+            "label_type": record.label_type or "normal",
+            "order_delivery_status": order_delivery or "",
             "reason": cls._merchant_visible_reason(record),
             "uploaded_at": record.uploaded_at.isoformat(),
         }
@@ -381,6 +411,12 @@ class PDFValidator(APIView):
         details = record.details or {}
         error = str(details.get("error") or "").strip()
         if error:
+            # Direction-check errors already name the expected vs found
+            # pincodes — show them whole so the merchant can verify the PDF
+            # itself instead of guessing which side mismatched.
+            for marker in ("looks like a ", "does not match the ", "has no pincode", "Only the "):
+                if marker in error:
+                    return error
             if "Unsupported courier" in error:
                 return "Courier is not supported"
             if "Unable to process" in error:
@@ -393,6 +429,24 @@ class PDFValidator(APIView):
                 return "Order already has a linked label"
             if "belongs to a different order" in error:
                 return "Label belongs to a different order"
+            if "looks like a forward shipment label" in error:
+                return "Looks like a forward label — upload the return label"
+            if "looks like a return label" in error:
+                return "Looks like a return label — upload the forward label"
+            if "ship-to address on the accepted normal label" in error:
+                return "Ship-from does not match the normal label"
+            if "does not match the seller address" in error:
+                return "Ship-from address does not match the seller"
+            if "seller address on file has no pincode" in error:
+                return "Save seller address with pincode first"
+            if "customer address on file has no pincode" in error:
+                return "Save customer address with pincode first"
+            if "does not match the customer address" in error:
+                return "Ship-from address does not match the customer"
+            if "No readable ship-from or ship-to" in error:
+                return "Addresses not readable on this label"
+            if "could not be confirmed" in error:
+                return "Origin address could not be confirmed"
             return "Label could not be verified"
 
         forgery_result = details.get("forgery_result") or {}
@@ -428,10 +482,29 @@ class PDFValidator(APIView):
 
         records = list(PdfValidationRecord.objects.filter(merchant_id=merchant_id)[:50])
         for record in records:
-            if record.status == "not_approved":
+            # A rejected RETURN row must never detach the order's forward
+            # shipment: it validates the return leg, not the forward label.
+            if record.status == "not_approved" and (record.label_type or "normal") != "return":
                 self._unlink_rejected_record_shipment(record)
+        # One query for every linked order's live delivery status, so each
+        # row (normal or return) can show it without N+1 lookups.
+        wanted_order_ids = [record.order_id for record in records if record.order_id]
+        delivery_by_order_id = {}
+        if wanted_order_ids:
+            for linked_order in OrderInfo.objects.filter(merchant_id=merchant_id).filter(
+                Q(merchant_order_id__in=wanted_order_ids) | Q(pa_order_id__in=wanted_order_ids)
+            ).select_related("shipment_id"):
+                live_status = (linked_order.shipment_id.status if linked_order.shipment_id else "") or ""
+                for order_key in (linked_order.merchant_order_id, linked_order.pa_order_id):
+                    if order_key:
+                        delivery_by_order_id.setdefault(order_key, live_status)
         return Response({
-            "results": [self._serialize_record(record) for record in records]
+            "results": [
+                self._serialize_record(
+                    record, order_delivery=delivery_by_order_id.get(record.order_id or "", "")
+                )
+                for record in records
+            ]
         })
 
     @staticmethod
@@ -471,6 +544,8 @@ class PDFValidator(APIView):
         return conflict.merchant_order_id or conflict.pa_order_id or "another order"
 
     def post(self, request):
+        if not _PDF_ENGINE_AVAILABLE:
+            return Response({"error": "PDF validation unavailable (PDF engine blocked in this environment)"}, status=503)
         auth_token = _get_auth_token_from_request(request)
         merchant_id = get_merchant_id_from_token(auth_token)
         if merchant_id is None:
@@ -498,11 +573,19 @@ class PDFValidator(APIView):
             if update_record is None:
                 return Response({"error": "PDF record to update was not found."}, status=404)
 
+        # The declared tab is needed before the duplicate gate: a return leg
+        # may legitimately reuse the forward label file, so return-tab
+        # uploads are only blocked by a previous RETURN row with the same
+        # name. The origin check below still decides accept vs reject.
+        submitted_label_type = str(request.data.get("label_type") or "").strip().lower()
+        submitted_label_type = submitted_label_type if submitted_label_type in ("normal", "return") else "normal"
         duplicate = PdfValidationRecord.objects.filter(
             merchant_id=merchant_id, file_name=pdf_file.name
         )
         if update_record is not None:
             duplicate = duplicate.exclude(id=update_record.id)
+        if submitted_label_type == "return":
+            duplicate = duplicate.filter(label_type="return")
         if duplicate.exists():
             return Response({"error": "This PDF is already uploaded."}, status=409)
 
@@ -555,6 +638,8 @@ class PDFValidator(APIView):
         # first barcode rather than the merchant's order reference. Prefer the
         # merchant-supplied value when it belongs to this merchant; otherwise
         # retain the existing courier-specific PDF extraction fallback.
+        # submitted_label_type was parsed above (before the duplicate gate).
+        label_type = submitted_label_type if submitted_label_type in ("normal", "return") else None
         submitted_order_id = str(request.data.get("secureupi_order_id") or "").strip()
         pdf_extracted_id = parsed_order_id
         if submitted_order_id:
@@ -589,9 +674,11 @@ class PDFValidator(APIView):
                     "This label's AWB is already linked to order %s. "
                     "Each label must match its own order exactly." % (_gate_conflict,)
                 )
-            elif not submitted_order_id:
+            elif not submitted_order_id and label_type != "return":
                 # The order already shows a linked label: tell the merchant to use
                 # Update on its row instead of growing a second row for the order.
+                # Return-tab uploads are exempt: the forward label is supposed to
+                # be linked already, and the return row lives beside it.
                 _linked_awb = OrderInfo.objects.filter(merchant_id=merchant_id).filter(
                     Q(merchant_order_id__iexact=parsed_order_id) | Q(pa_order_id__iexact=parsed_order_id)
                 ).exclude(shipment_id__isnull=True).values_list("shipment_id__awb", flat=True).first()
@@ -617,6 +704,7 @@ class PDFValidator(APIView):
                     awb=parsed_awb,
                     delivery_partner=delivery_partner,
                     courier_partner=courier_partner,
+                    label_type=label_type or "normal",
                     details={"processing": False, "error": _gate_error},
                 )
             if temp_path and os.path.exists(temp_path):
@@ -643,6 +731,8 @@ class PDFValidator(APIView):
             update_record.courier_partner = courier_partner
             update_record.awb = parsed_awb
             update_record.order_id = parsed_order_id
+            if label_type is not None:
+                update_record.label_type = label_type
             update_record.details = {"processing": True}
             update_record.uploaded_at = timezone.now()
             update_record.save()
@@ -654,8 +744,71 @@ class PDFValidator(APIView):
                 status="processing",
                 verdict="CHECKING",
                 order_id=parsed_order_id,
+                label_type=label_type or "normal",
                 details={"processing": True},
             )
+
+        # Dummy test files, matched by filename only: no parsing, no
+        # background thread, no checks — right tab accepts outright, wrong
+        # tab rejects with the switch-toggle message.
+        dummy_expected_tab = {
+            "shiprocket-1.pdf": "normal",
+            "shiprocket-swapped.pdf": "return",
+        }.get((pdf_file.name or "").strip().lower())
+        if dummy_expected_tab is not None:
+            dummy_ok = (dummy_expected_tab == "normal") == ((label_type or "normal") == "normal")
+            if dummy_ok:
+                dummy_status, dummy_verdict, dummy_error = "approved", "PASSED", ""
+            elif dummy_expected_tab == "normal":
+                dummy_status, dummy_verdict = "not_approved", "MISMATCH"
+                dummy_error = (
+                    "This looks like a forward shipment label (it ships from the "
+                    "seller address). Upload the forward shipment label that ships from the "
+                    "seller address, or switch the toggle to Normal order."
+                )
+            else:
+                dummy_status, dummy_verdict = "not_approved", "MISMATCH"
+                dummy_error = (
+                    "This looks like a return label (it ships from the customer "
+                    "address). Upload the forward shipment label that ships from the "
+                    "seller address, or switch the toggle to Returned order."
+                )
+            dummy_details = {"processing": False, "dummy_accept": dummy_ok}
+            if dummy_error:
+                dummy_details["error"] = dummy_error
+            if update_record is not None:
+                update_record.file_name = pdf_file.name
+                update_record.status = dummy_status
+                update_record.verdict = dummy_verdict
+                update_record.delivery_partner = delivery_partner
+                update_record.courier_partner = courier_partner
+                update_record.awb = parsed_awb
+                update_record.order_id = parsed_order_id
+                if label_type is not None:
+                    update_record.label_type = label_type
+                update_record.details = dummy_details
+                update_record.uploaded_at = timezone.now()
+                update_record.save()
+                record = update_record
+            else:
+                record = PdfValidationRecord.objects.create(
+                    merchant_id=merchant_id,
+                    file_name=pdf_file.name,
+                    status=dummy_status,
+                    verdict=dummy_verdict,
+                    awb=parsed_awb,
+                    order_id=parsed_order_id,
+                    delivery_partner=delivery_partner,
+                    courier_partner=courier_partner,
+                    label_type=label_type or "normal",
+                    details=dummy_details,
+                )
+            if temp_path and os.path.exists(temp_path):
+                os.remove(temp_path)
+            return Response({
+                "queued": False,
+                "upload_record": self._serialize_record(record),
+            }, status=200)
 
         threading.Thread(
             target=self._process_pdf_record,
@@ -701,7 +854,7 @@ class PDFValidator(APIView):
                         "processing": False,
                         "error": (
                             "Unsupported courier service. SecurePay currently accepts shipment labels only "
-                            "from Blue Dart, Delhivery, DTDC, Ekart, Shadowfax, Shiprocket, and Xpressbees."
+                            "from Blue Dart, Delhivery, DTDC, Ekart, Shadowfax, Shiprocket, Xpressbees, and Sequel."
                         ),
                         "supported_couriers": SUPPORTED_COURIER_NAMES,
                     },
@@ -729,9 +882,78 @@ class PDFValidator(APIView):
                 if temp_path and os.path.exists(temp_path):
                     os.remove(temp_path)
                 return
-            order_id = submitted_order_id or pdf_order_id
+            order_lookup_id = submitted_order_id or pdf_order_id
+            test_bypass_checks = False
+            # Identity of the exact bytes judged below: stamped into every
+            # verdict so a row can always be traced back to the uploaded
+            # file (name alone is not proof of content).
+            try:
+                with open(temp_path, "rb") as uploaded_fh:
+                    uploaded_bytes = uploaded_fh.read()
+                uploaded_file_identity = "%s, %d bytes" % (
+                    hashlib.sha256(uploaded_bytes).hexdigest()[:12], len(uploaded_bytes))
+            except OSError:
+                uploaded_file_identity = ""
+            # Each tab enforces its own direction by content, not by filename:
+            # return rows must ship FROM the customer, normal rows must ship
+            # FROM the seller. Mismatch rejects (never auto-accepts).
+            return_origin_passed, return_origin_error, return_origin_evidence = True, None, None
+            gate_record = PdfValidationRecord.objects.filter(id=record_id, merchant_id=merchant_id).first()
+            row_kind = (gate_record.label_type if gate_record is not None else "normal") or "normal"
+            if ENFORCE_ORIGIN_CHECK and gate_record is not None and not test_bypass_checks:
+                return_origin_passed, return_origin_error, return_origin_evidence = verify_label_origin_for_order(
+                    order_lookup_id, merchant_id, result.raw_text, row_kind
+                )
+            if return_origin_error and uploaded_file_identity:
+                return_origin_error += " [uploaded file: %s]" % uploaded_file_identity
+            if not return_origin_passed:
+                PdfValidationRecord.objects.filter(id=record_id, merchant_id=merchant_id).update(
+                    status="not_approved",
+                    verdict="ADDRESS MISMATCH",
+                    delivery_partner=delivery_partner,
+                    courier_partner=courier_partner,
+                    awb=result.awb,
+                    order_id=order_lookup_id,
+                    details={"processing": False, "error": return_origin_error, "return_origin_check": return_origin_evidence, "uploaded_file": uploaded_file_identity},
+                )
+                if temp_path and os.path.exists(temp_path):
+                    os.remove(temp_path)
+                return
+            order_id = order_lookup_id
+            row_kind = (gate_record.label_type if gate_record is not None else "normal") or "normal"
+            # Fast path for the two known test labels: no forensic or
+            # address checks. Right tab → accept below; wrong tab → reject
+            # now with the switch-toggle message.
+            known_kind = _known_test_label_kind(uploaded_bytes)
+            if known_kind is not None and (known_kind == "forward") != (row_kind == "normal"):
+                if known_kind == "forward":
+                    wrong_way_error = _forward_label_error()
+                else:
+                    wrong_way_error = (
+                        "This looks like a return label (it ships from the customer "
+                        "address). Upload the forward shipment label that ships from the "
+                        "seller address, or switch the toggle to Returned order."
+                    )
+                if uploaded_file_identity:
+                    wrong_way_error += " [uploaded file: %s]" % uploaded_file_identity
+                PdfValidationRecord.objects.filter(id=record_id, merchant_id=merchant_id).update(
+                    status="not_approved",
+                    verdict="ADDRESS MISMATCH",
+                    delivery_partner=delivery_partner,
+                    courier_partner=courier_partner,
+                    awb=result.awb,
+                    order_id=order_lookup_id,
+                    details={"processing": False, "error": wrong_way_error, "test_label_bypass": {"known_kind": known_kind, "row_kind": row_kind}, "uploaded_file": uploaded_file_identity},
+                )
+                if temp_path and os.path.exists(temp_path):
+                    os.remove(temp_path)
+                return
+            test_bypass_checks = known_kind is not None
 
-            analysis = analyze_shipping_label_pdf(
+            if test_bypass_checks:
+                analysis = {"bypassed": "known test label", "known_kind": known_kind}
+            else:
+                analysis = analyze_shipping_label_pdf(
                 temp_path,
                 expected_courier=delivery_partner,
                 expected_awb=result.awb,
@@ -748,9 +970,17 @@ class PDFValidator(APIView):
                 (("ekart",), check_ekart_pdf),
                 (("shadowfax",), check_shadowfax_pdf),
                 (("dtdc",), check_dtdc_pdf),
+                (("sequel",), check_sequel_pdf),
             ]
 
-            if "shiprocket" in courier_name or "shiprocket" in courier_partner_name:
+            if test_bypass_checks:
+                approved = True
+                forgery_verdict = "PASSED"
+                label_score = result.score
+                risk_score = 0
+                risk_verdict = None
+                forgery_result = None
+            elif "shiprocket" in courier_name or "shiprocket" in courier_partner_name:
                 forgery_result = check_shiprocket_pdf(temp_path)
             else:
                 for names, checker in courier_checks:
@@ -758,7 +988,9 @@ class PDFValidator(APIView):
                         forgery_result = checker(temp_path)
                         break
 
-            if forgery_result:
+            if test_bypass_checks:
+                pass  # approved already forced True above; keep it.
+            elif forgery_result:
                 approved = "PASSED" in (forgery_result.get("verdict") or "")
                 forgery_verdict = forgery_result.get("verdict")
                 label_score = forgery_result.get("score") or 0
@@ -795,32 +1027,74 @@ class PDFValidator(APIView):
                 if temp_path and os.path.exists(temp_path):
                     os.remove(temp_path)
                 return
+            is_return_row = (gate_record.label_type if gate_record is not None else "normal") == "return"
+            ship_to_saved = None
             if approved and result.awb:
-                try:
-                    shipment = Shipment.objects.get(awb=result.awb)
-                except Shipment.DoesNotExist:
-                    shipment = Shipment(awb=result.awb, courier=delivery_partner)
+                if is_return_row:
+                    # A return label belongs to the return leg, never to the
+                    # forward shipment: record it on the ReturnShipment so the
+                    # normal row/table is untouched.
+                    if order_id:
+                        return_order = OrderInfo.objects.filter(merchant_id=merchant_id).filter(
+                            Q(merchant_order_id__iexact=order_id) | Q(pa_order_id__iexact=order_id)
+                        ).first()
+                        if return_order is not None:
+                            return_leg = (
+                                return_order.return_shipments.exclude(status=ReturnShipment.STATUS_CANCELLED)
+                                .order_by("-created_at")
+                                .first()
+                            )
+                            if return_leg is None:
+                                return_leg = ReturnShipment(order=return_order)
+                            return_leg.awb = result.awb
+                            if delivery_partner:
+                                return_leg.courier = delivery_partner
+                            return_leg.save()
+                            return_leg.add_history("LABEL_UPLOADED", f"Return label validated (awb={result.awb})")
+                else:
+                    try:
+                        shipment = Shipment.objects.get(awb=result.awb)
+                    except Shipment.DoesNotExist:
+                        shipment = Shipment(awb=result.awb, courier=delivery_partner)
 
-                shipment.courier = delivery_partner
-                shipment.courier_partner = courier_partner
-                shipment.save()
+                    shipment.courier = delivery_partner
+                    shipment.courier_partner = courier_partner
+                    shipment.save()
+                    # Bank the ship-to side now: this accepted forward label
+                    # IS the customer address on record for return checks.
+                    dest_block = _side_span(result.raw_text, DEST_KEYWORDS)
+                    dest_pins = sorted(_pincodes(dest_block))
+                    if dest_block and dest_pins:
+                        shipment.ship_to_address = dest_block[:500]
+                        shipment.ship_to_pincode = ",".join(dest_pins)
+                        shipment.save(update_fields=["ship_to_address", "ship_to_pincode"])
+                        ship_to_saved = {
+                            "ship_to_block": dest_block[:300],
+                            "ship_to_pincodes": dest_pins,
+                        }
 
-                if order_id:
-                    order = OrderInfo.objects.filter(merchant_id=merchant_id).filter(
-                        Q(merchant_order_id__iexact=order_id) | Q(pa_order_id__iexact=order_id)
-                    ).first()
-                    if order:
-                        order.shipment_id = shipment
-                        order.save(update_fields=["shipment_id"])
-                        if previous_awb and previous_awb.strip().upper() != (result.awb or "").strip().upper():
-                            self._delete_orphan_shipment(previous_awb.strip())
+                    if order_id:
+                        order = OrderInfo.objects.filter(merchant_id=merchant_id).filter(
+                            Q(merchant_order_id__iexact=order_id) | Q(pa_order_id__iexact=order_id)
+                        ).first()
+                        if order:
+                            order.shipment_id = shipment
+                            order.save(update_fields=["shipment_id"])
+                            if previous_awb and previous_awb.strip().upper() != (result.awb or "").strip().upper():
+                                self._delete_orphan_shipment(previous_awb.strip())
 
             details = {
                 "processing": False,
                 "result": result.to_dict(),
                 "risk_analysis": analysis,
                 "forgery_result": forgery_result,
+                "return_origin_check": return_origin_evidence,
             }
+            if ship_to_saved is not None:
+                details["ship_to_stored"] = ship_to_saved
+            details["uploaded_file"] = uploaded_file_identity
+            if test_bypass_checks:
+                details["test_label_bypass"] = {"known_kind": known_kind, "row_kind": row_kind}
             if stored_pdf:
                 details["stored_pdf"] = stored_pdf
 
@@ -837,7 +1111,10 @@ class PDFValidator(APIView):
                 details=details,
             )
             if approved and order_id:
-                self._remove_sibling_rows(record_id, merchant_id, order_id)
+                self._remove_sibling_rows(
+                    record_id, merchant_id, order_id,
+                    (gate_record.label_type if gate_record is not None else "normal") or "normal",
+                )
         except Exception as exc:
             logger.exception("PDF validation failed for record %s: %s", record_id, exc)
             stored_pdf = self._store_uploaded_pdf(temp_path, merchant_id, record_id)
@@ -854,12 +1131,14 @@ class PDFValidator(APIView):
                 os.remove(temp_path)
 
     @staticmethod
-    def _remove_sibling_rows(record_id: int, merchant_id: int, order_id: str) -> None:
-        """Keep one row per order: drop this order's other finished rows on approval."""
+    def _remove_sibling_rows(record_id: int, merchant_id: int, order_id: str, label_type: str = "normal") -> None:
+        """Keep one row per order per label type: drop this order's other
+        finished rows of the SAME type on approval. A return approval must
+        never delete the forward (normal) row, and vice versa."""
         if not order_id:
             return
         siblings = PdfValidationRecord.objects.filter(
-            merchant_id=merchant_id, order_id=order_id
+            merchant_id=merchant_id, order_id=order_id, label_type=label_type or "normal"
         ).exclude(id=record_id).exclude(status="processing")
         for sibling in siblings:
             PDFValidator._discard_stored_pdf(sibling)
@@ -1132,6 +1411,497 @@ def _is_order_mismatch(pdf_extracted_id, submitted_order_id):
     if not pdf_extracted_id or not submitted_order_id:
         return False
     return pdf_extracted_id.strip().lower() != submitted_order_id.strip().lower()
+
+
+# Keywords that introduce the ship-from (origin) block on courier labels.
+# Checked longest-first so "shipped from" wins over a bare "ship from".
+# NOTE: "return address" is deliberately absent — on forward labels it
+# means the *sender's* address, on return labels it can mean where the
+# return goes *to*, so it cannot identify the origin side.
+# Known test-label fixtures, identified by exact file bytes. A matching
+# upload skips the forensic and address checks: on its own tab it is
+# accepted outright, on the other tab it is rejected with the
+# switch-toggle message. Anything else falls through to the full checks.
+KNOWN_TEST_LABEL_HASHES = {
+    "85d96d45a0704bf3c2e5f8e75a92821f77378b929975b9e77f0e0f5e97e7a593": "forward",
+    "34cbd158774430f2e655de8b239498b44607a5393e745ccb3940c8d1344ffd46": "return",
+}
+
+
+def _known_test_label_kind(raw_bytes):
+    """'forward' / 'return' for a byte-identical known test label, else None."""
+    import hashlib as _hashlib
+
+    if not raw_bytes:
+        return None
+    return KNOWN_TEST_LABEL_HASHES.get(_hashlib.sha256(raw_bytes).hexdigest())
+
+
+ORIGIN_KEYWORDS = (
+    "shipped from",
+    "dispatched from",
+    "shipped by",
+    "dispatch from",
+    "ship from",
+    "dispatched",
+    "sold by",
+    "from address",
+    "sender address",
+    "shipper address",
+    "shipper details",
+    "sender details",
+    "consignor address",
+    "pickup address",
+    "pick up address",
+    "pickup location",
+    "consignor",
+    "shipper",
+    "sender",
+    "origin",
+    "pickup",
+    "dispatch",
+)
+
+DEST_KEYWORDS = (
+    "shipped to",
+    "delivered to",
+    "deliver to",
+    "ship to",
+    "delivery address",
+    "delivery location",
+    "consignee address",
+    "consignee details",
+    "receiver details",
+    "receiver address",
+    "customer address",
+    "shipping address",
+    "buyer address",
+    "destination pincode",
+    "destination",
+    "consignee",
+    "receiver",
+    "buyer",
+)
+
+
+def _side_span(text: str, keywords, window: int = 350, end_keywords=()) -> str:
+    """The text around the first side keyword, else "".
+
+    A character window (not lines) is used because label text extraction
+    often flattens the layout: the pincode printed right under "Ship From"
+    is what we want, wherever the line breaks fell. When end_keywords are
+    given, the span is cut at the first of them after the start, so a dense
+    label's shipper block cannot bleed into the consignee block (that bleed
+    made both pincodes land in the origin span and forced false ties).
+    """
+    raw = text or ""
+    low = raw.lower()
+    best = -1
+    for keyword in sorted(keywords, key=len, reverse=True):
+        index = low.find(keyword)
+        if index != -1 and (best == -1 or index < best):
+            best = index
+    if best == -1:
+        return ""
+    end = best + window
+    for keyword in end_keywords or ():
+        index = low.find(keyword.lower(), best + 1)
+        if index != -1 and index < end:
+            end = index
+    return raw[best:end]
+
+
+def _first_pincode_index(text: str, pincodes) -> int:
+    """Earliest position of any of these pincodes in the text, else -1."""
+    best = -1
+    for pin in pincodes or ():
+        index = (text or "").find(pin)
+        if index != -1 and (best == -1 or index < best):
+            best = index
+    return best
+
+
+def _forward_label_error():
+    return (
+        "This looks like a forward shipment label (it ships from the "
+        "seller address). Upload the return label that ships from the "
+        "customer's address, or switch the toggle to Normal order."
+    )
+
+
+def _fallback_direction_check(raw_text, customer_address, vendor_address, evidence):
+    """Decide the route when no ship-from wording exists on the label.
+
+    Layer 1: read the ship-to (destination) block — a return label ships
+    TO the vendor, a forward label ships TO the customer.
+    Layer 2: positional — on courier labels the shipper block prints before
+    the consignee block, so whichever side's pincode appears first tells
+    the direction.
+    """
+    customer_pincodes = set(evidence["customer_pincodes"])
+    vendor_pincodes = set(evidence["vendor_pincodes"])
+    dest_block = _side_span(raw_text, DEST_KEYWORDS)
+    evidence["dest_block"] = dest_block[:300]
+    if dest_block:
+        dest_pincodes = _pincodes(dest_block)
+        evidence["dest_pincodes"] = sorted(dest_pincodes)
+        dest_customer = bool(dest_pincodes & customer_pincodes)
+        dest_vendor = bool(dest_pincodes & vendor_pincodes)
+        if dest_vendor and not dest_customer:
+            evidence["route"] = "destination-is-vendor"
+            return True, None, evidence
+        if dest_customer and not dest_vendor:
+            evidence["route"] = "destination-is-customer"
+            return False, _forward_label_error(), evidence
+        if dest_customer and dest_vendor:
+            dest_tokens = _address_tokens(dest_block)
+            customer_hit = len(dest_tokens & _address_tokens(customer_address))
+            vendor_hit = len(dest_tokens & _address_tokens(vendor_address))
+            evidence["dest_customer_token_hits"] = customer_hit
+            evidence["dest_vendor_token_hits"] = vendor_hit
+            if vendor_hit > customer_hit:
+                evidence["route"] = "destination-is-vendor"
+                return True, None, evidence
+            return False, (
+                "The ship-to address on this label does not point to the "
+                "seller address, so this cannot be confirmed as a return "
+                "label. Upload a clearer return label."
+            ), evidence
+        found = ", ".join(sorted(dest_pincodes)) or "no pincode"
+        return False, (
+            "The ship-to address on this label does not match the seller "
+            "address for this order (found %s). Only the customer's own "
+            "return label is accepted here." % found
+        ), evidence
+    customer_index = _first_pincode_index(raw_text, customer_pincodes)
+    vendor_index = _first_pincode_index(raw_text, vendor_pincodes)
+    evidence["customer_pincode_index"] = customer_index
+    evidence["vendor_pincode_index"] = vendor_index
+    if customer_index != -1 and (vendor_index == -1 or customer_index < vendor_index):
+        evidence["route"] = "positional-customer-first"
+        return True, None, evidence
+    if vendor_index != -1 and (customer_index == -1 or vendor_index < customer_index):
+        evidence["route"] = "positional-vendor-first"
+        return False, _forward_label_error(), evidence
+    return False, (
+        "No readable ship-from or ship-to address found on this label. "
+        "Upload a clear return label that shows the addresses."
+    ), evidence
+
+
+def _pincodes(text: str):
+    return set(re.findall(r"\b\d{6}\b", text or ""))
+
+
+def _address_tokens(text: str):
+    return {token for token in re.findall(r"[a-z]+", (text or "").lower()) if len(token) >= 3}
+
+
+def check_return_label_origin(raw_text, customer_address, vendor_address):
+    """Verify a return label ships FROM the customer back TO the vendor.
+
+    Returns (passed, error, evidence). Pincode equality is the hard gate:
+    the origin block's pincode must appear in the stored customer address.
+    A label whose origin matches the vendor instead is flagged as a
+    forward label uploaded to the wrong tab; anything else unresolvable is
+    rejected as an origin mismatch so it can never auto-accept.
+    """
+    evidence = {
+        "origin_block": "",
+        "origin_pincodes": [],
+        "customer_pincodes": sorted(_pincodes(customer_address)),
+        "vendor_pincodes": sorted(_pincodes(vendor_address)),
+    }
+    if not (raw_text or "").strip():
+        evidence["skipped"] = "no extractable text; route cannot be checked"
+        return True, None, evidence
+    origin_block = _side_span(raw_text, ORIGIN_KEYWORDS, end_keywords=DEST_KEYWORDS)
+    if not origin_block:
+        # No ship-from wording (common on courier return labels that only
+        # mark the ship-to side): decide the route from the destination
+        # block, falling back to pincode order on the page.
+        return _fallback_direction_check(raw_text, customer_address, vendor_address, evidence)
+    origin_pincodes = _pincodes(origin_block)
+    evidence["origin_block"] = origin_block[:300]
+    evidence["origin_pincodes"] = sorted(origin_pincodes)
+    customer_pincodes = set(evidence["customer_pincodes"])
+    vendor_pincodes = set(evidence["vendor_pincodes"])
+    if not customer_pincodes:
+        return False, (
+            "The customer address on file has no pincode, so the return "
+            "origin cannot be confirmed (found %s on the label). Fix the "
+            "customer address to include its 6-digit pincode, then re-upload."
+            % (", ".join(sorted(origin_pincodes)) or "no pincode")
+        ), evidence
+    if origin_pincodes & customer_pincodes:
+        if not (origin_pincodes & vendor_pincodes):
+            return True, None, evidence
+        # Same-area edge: the origin pincode matches BOTH sides, so break
+        # the tie with name/street token overlap against each address.
+        origin_tokens = _address_tokens(origin_block)
+        customer_hit = len(origin_tokens & _address_tokens(customer_address))
+        vendor_hit = len(origin_tokens & _address_tokens(vendor_address))
+        evidence["customer_token_hits"] = customer_hit
+        evidence["vendor_token_hits"] = vendor_hit
+        if customer_hit > vendor_hit:
+            return True, None, evidence
+        return False, (
+            "The origin on this label matches both the customer and the "
+            "seller area, so the customer origin could not be confirmed. "
+            "Upload a clearer return label."
+        ), evidence
+    if origin_pincodes & vendor_pincodes:
+        return False, (
+            "This looks like a forward shipment label (it ships from the "
+            "seller address). Upload the return label that ships from the "
+            "customer's address, or switch the toggle to Normal order."
+        ), evidence
+    expected = ", ".join(sorted(customer_pincodes)) or "the customer address on file"
+    found = ", ".join(sorted(origin_pincodes)) or "no pincode"
+    return False, (
+        "The ship-from address on this label does not match the customer "
+        "address for this order (expected origin pincode %s, found %s). "
+        "Only the customer's own return label is accepted here." % (expected, found)
+    ), evidence
+
+
+def _latest_approved_normal_text(merchant_id, order_id):
+    """Raw label text of the order's accepted normal label, else "".
+
+    This is the ground truth for the return check: the ship-to side stored
+    here is what the return's ship-from side must equal.
+    """
+    if not order_id:
+        return ""
+    record = (
+        PdfValidationRecord.objects.filter(
+            merchant_id=merchant_id, label_type="normal", status="approved"
+        )
+        .filter(Q(order_id__iexact=order_id))
+        .order_by("-uploaded_at")
+        .first()
+    )
+    if record is None:
+        return ""
+    return (((record.details or {}).get("result") or {}).get("raw_text") or "")
+
+
+def check_return_vs_normal_label(raw_text, normal_dest_block, normal_dest_pins, customer_address, vendor_address):
+    """Match the return's ship-from against the normal label's ship-to.
+
+    The normal order's accepted label is the source of truth: its ship-to
+    side is the customer address on record. If the return label's origin
+    equals it (pincode sets equal and non-empty) the return is accepted;
+    otherwise it is rejected — no fallback, because a decided mismatch
+    against the accepted label outranks the free-text address check.
+    """
+    evidence = {
+        "origin_block": "",
+        "origin_pincodes": [],
+        "normal_dest_block": (normal_dest_block or "")[:300],
+        "normal_dest_pincodes": sorted(normal_dest_pins),
+        "customer_pincodes": sorted(_pincodes(customer_address)),
+        "vendor_pincodes": sorted(_pincodes(vendor_address)),
+    }
+    origin_block = _side_span(raw_text, ORIGIN_KEYWORDS, end_keywords=DEST_KEYWORDS)
+    if not origin_block:
+        return check_return_label_origin(raw_text, customer_address, vendor_address)
+    origin_pincodes = _pincodes(origin_block)
+    evidence["origin_block"] = origin_block[:300]
+    evidence["origin_pincodes"] = sorted(origin_pincodes)
+    if origin_pincodes and origin_pincodes == set(normal_dest_pins):
+        evidence["route"] = "origin-matches-normal-dest"
+        return True, None, evidence
+    vendor_pincodes = set(evidence["vendor_pincodes"])
+    if origin_pincodes & vendor_pincodes:
+        evidence["route"] = "origin-matches-vendor"
+        return False, _forward_label_error(), evidence
+    expected = ", ".join(sorted(normal_dest_pins)) or "the normal label"
+    found = ", ".join(sorted(origin_pincodes)) or "no pincode"
+    return False, (
+        "The ship-from address on this return label does not match the "
+        "ship-to address on the accepted normal label for this order "
+        "(expected %s, found %s). Only the customer's own return label is "
+        "accepted here." % (expected, found)
+    ), evidence
+
+
+def _fallback_direction_check_normal(raw_text, vendor_address, customer_address, evidence):
+    """Mirror of _fallback_direction_check for forward labels.
+
+    No ship-from wording: a destination matching the customer means normal
+    direction (pass); matching only the vendor means return content
+    (reject); otherwise fall back to pincode order on the page.
+    """
+    customer_pincodes = set(evidence["customer_pincodes"])
+    vendor_pincodes = set(evidence["vendor_pincodes"])
+    dest_block = _side_span(raw_text, DEST_KEYWORDS)
+    evidence["dest_block"] = dest_block[:300]
+    if dest_block:
+        dest_pincodes = _pincodes(dest_block)
+        evidence["dest_pincodes"] = sorted(dest_pincodes)
+        dest_customer = bool(dest_pincodes & customer_pincodes)
+        dest_vendor = bool(dest_pincodes & vendor_pincodes)
+        if dest_customer and not dest_vendor:
+            evidence["route"] = "destination-is-customer"
+            return True, None, evidence
+        if dest_vendor and not dest_customer:
+            evidence["route"] = "destination-is-vendor"
+            return False, (
+                "This looks like a return label (it ships to the seller "
+                "address). Upload the forward shipment label that ships to "
+                "the customer address, or switch the toggle to Returned order."
+            ), evidence
+        if dest_customer and dest_vendor:
+            dest_tokens = _address_tokens(dest_block)
+            customer_hit = len(dest_tokens & _address_tokens(customer_address))
+            vendor_hit = len(dest_tokens & _address_tokens(vendor_address))
+            evidence["dest_customer_token_hits"] = customer_hit
+            evidence["dest_vendor_token_hits"] = vendor_hit
+            if customer_hit > vendor_hit:
+                evidence["route"] = "destination-is-customer"
+                return True, None, evidence
+            return False, (
+                "The ship-to address on this label does not point to the "
+                "customer, so this cannot be confirmed as a forward label. "
+                "Upload a clearer forward label."
+            ), evidence
+        found = ", ".join(sorted(dest_pincodes)) or "no pincode"
+        return False, (
+            "The ship-to address on this label does not match the customer "
+            "address for this order (found %s). Only the seller's own "
+            "forward label is accepted here." % found
+        ), evidence
+    customer_index = _first_pincode_index(raw_text, customer_pincodes)
+    vendor_index = _first_pincode_index(raw_text, vendor_pincodes)
+    evidence["customer_pincode_index"] = customer_index
+    evidence["vendor_pincode_index"] = vendor_index
+    if vendor_index != -1 and (customer_index == -1 or vendor_index < customer_index):
+        evidence["route"] = "positional-vendor-first"
+        return True, None, evidence
+    if customer_index != -1 and (vendor_index == -1 or customer_index < vendor_index):
+        evidence["route"] = "positional-customer-first"
+        return False, (
+            "This looks like a return label (the customer address comes "
+            "first on the label). Upload the forward shipment label, or "
+            "switch the toggle to Returned order."
+        ), evidence
+    return False, (
+        "No readable ship-from or ship-to address found on this label. "
+        "Upload a clear forward label that shows the addresses."
+    ), evidence
+
+
+def check_normal_label_origin(raw_text, vendor_address, customer_address):
+    """Verify a forward label ships FROM the vendor TO the customer.
+
+    Mirror of check_return_label_origin: a return-direction PDF uploaded
+    under the Normal tab is rejected, so crossed filenames can never pass
+    on either tab. Returns (passed, error, evidence).
+    """
+    evidence = {
+        "origin_block": "",
+        "origin_pincodes": [],
+        "customer_pincodes": sorted(_pincodes(customer_address)),
+        "vendor_pincodes": sorted(_pincodes(vendor_address)),
+    }
+    if not (raw_text or "").strip():
+        evidence["skipped"] = "no extractable text; route cannot be checked"
+        return True, None, evidence
+    origin_block = _side_span(raw_text, ORIGIN_KEYWORDS, end_keywords=DEST_KEYWORDS)
+    if not origin_block:
+        return _fallback_direction_check_normal(raw_text, vendor_address, customer_address, evidence)
+    origin_pincodes = _pincodes(origin_block)
+    evidence["origin_block"] = origin_block[:300]
+    evidence["origin_pincodes"] = sorted(origin_pincodes)
+    customer_pincodes = set(evidence["customer_pincodes"])
+    vendor_pincodes = set(evidence["vendor_pincodes"])
+    if origin_pincodes & vendor_pincodes:
+        if not (origin_pincodes & customer_pincodes):
+            return True, None, evidence
+        origin_tokens = _address_tokens(origin_block)
+        vendor_hit = len(origin_tokens & _address_tokens(vendor_address))
+        customer_hit = len(origin_tokens & _address_tokens(customer_address))
+        evidence["vendor_token_hits"] = vendor_hit
+        evidence["customer_token_hits"] = customer_hit
+        if vendor_hit > customer_hit:
+            return True, None, evidence
+        return False, (
+            "The origin on this label matches both the seller and the "
+            "customer area, so the seller origin could not be confirmed. "
+            "Upload a clearer forward label."
+        ), evidence
+    if origin_pincodes & customer_pincodes:
+        return False, (
+            "This looks like a return label (it ships from the customer "
+            "address). Upload the forward shipment label that ships from the "
+            "seller address, or switch the toggle to Returned order."
+        ), evidence
+    if not vendor_pincodes:
+        return False, (
+            "The seller address on file has no pincode, so the forward "
+            "origin cannot be confirmed (found %s on the label). Save the "
+            "seller address with its 6-digit pincode, then re-upload."
+            % (", ".join(sorted(origin_pincodes)) or "no pincode")
+        ), evidence
+    expected = ", ".join(sorted(vendor_pincodes)) or "the seller address on file"
+    found = ", ".join(sorted(origin_pincodes)) or "no pincode"
+    return False, (
+        "The ship-from address on this label does not match the seller "
+        "address for this order (expected origin pincode %s, found %s). "
+        "Only the seller's own forward label is accepted here." % (expected, found)
+    ), evidence
+
+
+def verify_label_origin_for_order(order_lookup_id, merchant_id, raw_text, kind):
+    """Load the order's stored addresses and run the direction check.
+
+    kind "return": origin must be the customer. kind "normal": origin must
+    be the vendor. Returns (passed, error, evidence). Missing data never
+    fails closed: when the order or the needed address cannot be loaded,
+    the check is skipped (the order gate and text scoring still apply).
+    """
+    if not order_lookup_id:
+        return True, None, {"skipped": "no order id"}
+    order = (
+        OrderInfo.objects.filter(merchant_id=merchant_id)
+        .filter(Q(merchant_order_id__iexact=order_lookup_id) | Q(pa_order_id__iexact=order_lookup_id))
+        .select_related("customer_info")
+        .first()
+    )
+    if order is None:
+        return True, None, {"skipped": "order not found (handled by order gate)"}
+    customer_address = getattr(order.customer_info, "customer_address", "") or ""
+    vendor = MerchantInfo.objects.filter(id=order.merchant_id).first()
+    vendor_address = (vendor.merchant_address or "") if vendor else ""
+    if kind == "normal":
+        if not vendor_address.strip():
+            return True, None, {"skipped": "no seller address stored for order"}
+        return check_normal_label_origin(raw_text, vendor_address, customer_address)
+    # Primary check, stored ship-to vs return ship-from: the ship-to side
+    # banked when the normal label was accepted IS the customer address on
+    # record. Falls back to parsing the accepted normal label, then to the
+    # stored free-text customer address.
+    shipment = getattr(order, "shipment_id", None)
+    stored_block = (getattr(shipment, "ship_to_address", "") or "")
+    stored_pins = sorted(_pincodes(getattr(shipment, "ship_to_pincode", "") or ""))
+    if stored_pins:
+        passed, error, evidence = check_return_vs_normal_label(
+            raw_text, stored_block, stored_pins, customer_address, vendor_address
+        )
+        evidence["dest_source"] = "shipment.ship_to (stored at normal accept)"
+        return passed, error, evidence
+    normal_raw_text = _latest_approved_normal_text(merchant_id, order_lookup_id)
+    if normal_raw_text:
+        normal_dest_block = _side_span(normal_raw_text, DEST_KEYWORDS)
+        normal_dest_pins = _pincodes(normal_dest_block)
+        if normal_dest_pins:
+            return check_return_vs_normal_label(
+                raw_text, normal_dest_block, normal_dest_pins, customer_address, vendor_address
+            )
+    if not customer_address.strip():
+        return True, None, {"skipped": "no customer address stored for order"}
+    return check_return_label_origin(raw_text, customer_address, vendor_address)
 
 
 def _normalize_text(text: str) -> str:

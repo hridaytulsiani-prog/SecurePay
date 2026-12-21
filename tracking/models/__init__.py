@@ -1,4 +1,5 @@
 from .trackinginfo import Shipment
+from .return_shipment import ReturnShipment
 from .whatsapp_log import WhatsAppMessageLog
 from .pdf_validation import PdfValidationRecord
 from .delhivery_otp_check import DelhiveryOtpCheck

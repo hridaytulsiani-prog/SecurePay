@@ -15,7 +15,11 @@ import re
 from dataclasses import dataclass, field
 from typing import Iterable, Optional
 
-import pymupdf
+try:
+    import pymupdf
+except Exception:
+    # Optional at import time; LabelPDF raises if used without the engine.
+    pymupdf = None
 
 try:
     import zxingcpp
@@ -141,6 +145,8 @@ class XmpInfo:
 
 class LabelPDF:
     def __init__(self, path: str, render_dpi: int = 300):
+        if pymupdf is None:
+            raise RuntimeError("PyMuPDF is unavailable in this environment")
         self.path = path
         self.render_dpi = render_dpi
         self.doc = pymupdf.open(path)

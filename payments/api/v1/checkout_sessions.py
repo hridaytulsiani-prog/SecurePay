@@ -1,4 +1,5 @@
 import json
+import re
 from decimal import Decimal, InvalidOperation
 
 from django.conf import settings
@@ -69,6 +70,27 @@ def _is_pending_session_valid(session):
     )
 
 
+REUSABLE_SESSION_STATUSES = (
+    CheckoutSession.STATUS_CREATED,
+    CheckoutSession.STATUS_CONFIRMED,
+    CheckoutSession.STATUS_PAYMENT_STARTED,
+)
+
+
+def _is_reusable_session(session):
+    """A live, unpaid session for the same order that a repeat request can reuse.
+
+    Starting the QR moves a session from created to confirmed/payment_started, so
+    matching only "created" made a second click or the pre-warm create a second
+    session and a second (slow) Omniware QR call for the same order.
+    """
+    if not session or session.status not in REUSABLE_SESSION_STATUSES:
+        return False
+    if session.created_at < timezone.now() - timezone.timedelta(seconds=CHECKOUT_SESSION_TTL_SECONDS):
+        return False
+    return not session.payment_attempts.filter(status="SUCCESS").exists()
+
+
 def _expire_stale_session(session):
     if session and session.status == CheckoutSession.STATUS_CREATED:
         session.status = "expired"
@@ -92,19 +114,23 @@ def _ensure_merchant_order(merchant, customer_snapshot, order_snapshot):
     if amount <= 0:
         raise ValueError("amount must be greater than zero")
 
+    customer_address_snapshot = str(customer_snapshot.get('address') or '').strip()
+    if not re.search(r'\b\d{6}\b', customer_address_snapshot):
+        raise ValueError('customer address must include the 6-digit delivery pincode')
+
     customer, created = CustomerInfo.objects.get_or_create(
         customer_phone=customer_phone,
         defaults={
             "customer_name": str(customer_snapshot.get("name") or "")[:100],
             "customer_email": str(customer_snapshot.get("email") or ""),
-            "customer_address": str(customer_snapshot.get("address") or ""),
+            'customer_address': customer_address_snapshot,
         },
     )
     if not created:
         changed_fields = []
         customer_name = str(customer_snapshot.get("name") or "")[:100]
         customer_email = str(customer_snapshot.get("email") or "")
-        customer_address = str(customer_snapshot.get("address") or "")
+        customer_address = customer_address_snapshot
         if customer_name and customer.customer_name != customer_name:
             customer.customer_name = customer_name
             changed_fields.append("customer_name")
@@ -182,6 +208,11 @@ class CheckoutSessionView(View):
         customer_snapshot = _safe_dict(payload.get("customer"))
         order_snapshot = dict(_safe_dict(payload.get("order")))
         page_snapshot = _safe_dict(payload.get("page"))
+        # Custom sites usually have their own PIN code field, outside the address box.
+        pincode = str(customer_snapshot.get("pincode") or "").strip()
+        address = str(customer_snapshot.get("address") or "").strip()
+        if address and re.fullmatch(r"\d{6}", pincode) and pincode not in address:
+            customer_snapshot = {**customer_snapshot, "address": f"{address} - {pincode}"}
         source_origin = str(payload.get("source_origin") or payload.get("sourceOrigin") or "")[:255]
         source_url = str(payload.get("source_url") or payload.get("sourceUrl") or "")
         order_id = str(order_snapshot.get("order_id") or "").strip()
@@ -201,7 +232,7 @@ class CheckoutSessionView(View):
         if order_id:
             candidates = CheckoutSession.objects.filter(
                 merchant=merchant,
-                status=CheckoutSession.STATUS_CREATED,
+                status__in=REUSABLE_SESSION_STATUSES,
                 source_url=source_url,
                 order_snapshot__order_id=order_id,
             )
@@ -214,7 +245,7 @@ class CheckoutSessionView(View):
                 None,
             )
 
-        if _is_pending_session_valid(existing_session):
+        if _is_reusable_session(existing_session):
             session = existing_session
             session.customer_snapshot = customer_snapshot
             session.order_snapshot = order_snapshot
@@ -246,6 +277,13 @@ class CheckoutSessionView(View):
                 customer_user_agent=request.headers.get("User-Agent", ""),
                 customer_ip=_client_ip(request),
             )
+
+        if not test_mode:
+            # The buyer just clicked "Pay with EscroSafe" with the order already
+            # filled in: start the QR now so it is ready when the page loads.
+            from payments.api.v1.omniware import prefetch_payment_intent
+
+            prefetch_payment_intent(request, session.session_id)
 
         return JsonResponse(
             {
@@ -310,6 +348,11 @@ class CheckoutSessionDetailView(View):
             return JsonResponse({"ok": False, "error": "action must be confirm or reject"}, status=400)
 
         session.save(update_fields=["status", "updated_at"])
+        if session.status == CheckoutSession.STATUS_CONFIRMED and not _is_test_session(session):
+            # Warm the QR now so it is usually ready by the time the page loads.
+            from payments.api.v1.omniware import prefetch_payment_intent
+
+            prefetch_payment_intent(request, session.session_id)
         checkout_base_url = str(payload.get("checkout_base_url") or "").strip()
         payment_url = _checkout_url(session.session_id, checkout_base_url or None)
         payment_url = f"{payment_url}&payment_ready=1" if "?" in payment_url else f"{payment_url}?payment_ready=1"
@@ -359,6 +402,18 @@ class CheckoutSessionTestOutcomeView(View):
         session.order_snapshot = snapshot
         session.status = CheckoutSession.STATUS_PAYMENT_STARTED
         session.save(update_fields=["order_snapshot", "status", "updated_at"])
+        if status == "SUCCESS":
+            # Simulator-only dashboard row: no money moves (no attempt, no
+            # provider call). Best-effort — a snapshot missing phone/pincode
+            # still records the SUCCESS outcome above without a dashboard row.
+            try:
+                _ensure_merchant_order(
+                    session.merchant,
+                    _safe_dict(session.customer_snapshot),
+                    snapshot,
+                )
+            except ValueError:
+                pass
         return JsonResponse({
             "ok": True,
             "test_mode": True,

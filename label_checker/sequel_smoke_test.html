@@ -1,0 +1,73 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sequel PDF Label Report</title>
+<style>
+body { font-family: Segoe UI, Arial, sans-serif; margin: 24px; color: #1f2937; background: #f8fafc; }
+.card { background: white; border: 1px solid #dbe2ea; border-radius: 8px; padding: 16px 18px; margin-bottom: 18px; }
+.table-wrap { overflow-x: auto; border: 1px solid #dbe2ea; background: white; }
+table { min-width: 3000px; width: 100%; border-collapse: collapse; background: white; }
+th, td { border: 1px solid #dbe2ea; padding: 8px; vertical-align: top; text-align: left; font-size: 12px; line-height: 1.35; }
+th { background: #eef2f7; position: sticky; top: 0; }
+code { font-family: Consolas, monospace; font-size: 11px; word-break: break-all; }
+.verdict { font-weight: 700; white-space: nowrap; }
+.match { color: #166534; }
+.partial { color: #a16207; }
+.suspicious { color: #b91c1c; }
+.finding { display: block; margin-bottom: 4px; }
+.sev-high { color: #b91c1c; font-weight: 700; }
+.sev-medium { color: #a16207; font-weight: 700; }
+.sev-low { color: #166534; font-weight: 700; }
+</style>
+</head>
+<body>
+<div class="card">
+<b>Sequel hidden-structure label report.</b> Rule gates: Writer chain, Creator, PDF header,
+Font families, Object count, Page stream compression, Text grammar (Td/Tf/Tj/TJ), Text positioning,
+Object serialization, Graphics state, Font embedding, Embedded font programs, Page size, Printed
+docket, ModDate-absent, and Incremental saves must each match a real Sequel sample.
+Any failed gate makes the candidate SEQUEL SUSPICIOUS. Only one real sample is baselined so far;
+add more genuine samples before relying on this for new shipments.
+</div>
+<div class="card table-wrap">
+<table>
+<thead>
+<tr>
+<th>File</th>
+<th>Label name</th>
+<th>Verdict</th>
+<th>Score</th>
+<th>Writer chain</th>
+<th>Creator</th>
+<th>Header</th>
+<th>Fonts</th>
+<th>Objects</th>
+<th>Compression</th>
+<th>Text grammar</th>
+<th>Text positioning</th>
+<th>Object serialization</th>
+<th>Graphics state</th>
+<th>Font embedding</th>
+<th>Page size</th>
+<th>Printed docket</th>
+<th>Image assets</th>
+<th>Visual layer</th>
+<th>Title</th>
+<th>ModDate</th>
+<th>/Prev</th>
+<th>ReportLab fingerprint</th>
+<th>Barcode text matches</th>
+<th>Barcode values</th>
+<th>Barcode contributions</th>
+<th>Findings</th>
+</tr>
+</thead>
+<tbody>
+<tr><td>1004138718-0714053395-1.pdf</td><td>smoke-label</td><td class="verdict match">BASELINE REAL SAMPLE</td><td>100</td><td>Qt 4.8.7<br>-</td><td>wkhtmltopdf 0.12.3<br>-</td><td>%PDF-1.4<br>offset=0<br>-</td><td>NimbusSans-Bold, NimbusSans-BoldItalic, NimbusSans-Regular<br>-</td><td>objects=47<br>xref=48<br>-</td><td>flate=7<br>-</td><td>Td/Tf/Tj/TJ=14448 (Tf=472 Tj=6988 TJ=0)<br>-</td><td>Td=6988 fills=540 rects=424 imgs=4<br>-</td><td>stub-serialization<br>-</td><td>gs=1810, J=501, d=501<br>-</td><td>non-embedded: NimbusSans-Bold, NimbusSans-BoldItalic, NimbusSans-Regular<br>programs=3<br>-<br>-</td><td>394x637<br>-</td><td>docket=0714053395<br>src=keyword<br>barcode_agree=no<br>-</td><td>523x132:5152387e59253915<br>-</td><td>colours=#000000:466<br>vector bars=44</td><td>Sequel Client<br>-</td><td>-<br>-</td><td>3<br>-</td><td>markers=0<br>-</td><td>smoke-stub<br>-</td><td>smoke-stub<br>-</td><td>decoder unavailable (smoke stub)<br>-</td><td><span class="finding">No gate mismatches found.</span></td></tr><tr><td>0714053395_4copy.pdf</td><td>smoke-label</td><td class="verdict suspicious">SEQUEL SUSPICIOUS</td><td>0</td><td>ReportLab PDF Library - (opensource)<br>FAIL; Writer chain differs from real profile: got ReportLab PDF Library - (opensource), real Qt 4.8.7.</td><td>anonymous<br>FAIL; Creator differs from real profile: got anonymous, real wkhtmltopdf 0.12.3.</td><td>%PDF-1.3<br>offset=0<br>FAIL; PDF header differs from real profile: got %PDF-1.3, real %PDF-1.4.</td><td>Helvetica, Helvetica-Bold, Helvetica-BoldOblique<br>FAIL; Font families differ from real set: got Helvetica, Helvetica-Bold, Helvetica-BoldOblique, real NimbusSans-Bold, NimbusSans-BoldItalic, NimbusSans-Regular.</td><td>objects=13<br>xref=14<br>FAIL; Object count is outside real range: got 13, real 47..47.</td><td>flate=4<br>FAIL; Page stream compression is outside real range: got 4, real 7..7.</td><td>Td/Tf/Tj/TJ=906 (Tf=460 Tj=446 TJ=0)<br>FAIL; Text grammar is outside real range: got 906, real 14448..14448.</td><td>Td=0 fills=480 rects=456 imgs=4<br>FAIL; Text positioning is outside real range: got 0, real 6988..6988.</td><td>stub-serialization<br>PASS; Object serialization matches real profile: stub-serialization.</td><td>absent<br>FAIL; Graphics state differs from real profile: got absent, real gs=1810, J=501, d=501.</td><td>non-embedded: Helvetica, Helvetica-Bold, Helvetica-BoldOblique<br>programs=0<br>FAIL; Non-embedded fonts differ from real set: got Helvetica, Helvetica-Bold, Helvetica-BoldOblique, real NimbusSans-Bold, NimbusSans-BoldItalic, NimbusSans-Regular — un-embedded text fonts mean editor-added text.<br>FAIL; Embedded font programs is outside real range: got 0, real 3..3.</td><td>394x637<br>PASS; Page size matches real profile: 394x637.</td><td>docket=0714053395<br>src=prominent<br>barcode_agree=no<br>PASS; Docket '0714053395' is printed in the text; no decoded barcode available to cross-check.</td><td>523x132:5152387e59253915<br>INFO; Shares 1 artwork asset(s) with the real samples: 5152387e59253915.</td><td>colours=#000000:436<br>vector bars=44</td><td>untitled<br>INFO; Title marker differs from real profile: got -, real sequel.</td><td>D:20261201132111+05'00'<br>FAIL; ModDate is present (D:20261201132111+05'00'); the real Sequel sample carries no ModDate.</td><td>0<br>FAIL; No /Prev entries while the real Sequel sample carries incremental-save sections.</td><td>markers=3<br>INFO; ReportLab generator markers found (3 hit(s), comment=True); the real Sequel pipeline never emits these.</td><td>smoke-stub<br>INFO; Barcode decoder was unavailable.</td><td>smoke-stub<br>INFO; Barcode count is within real range: count=0, formats=-.</td><td>decoder unavailable (smoke stub)<br>INFO; Barcode contribution was not checked.</td><td><span class="finding"><span class="sev-high">FAIL</span> Writer chain: Writer chain differs from real profile: got ReportLab PDF Library - (opensource), real Qt 4.8.7.</span><span class="finding"><span class="sev-high">FAIL</span> Creator: Creator differs from real profile: got anonymous, real wkhtmltopdf 0.12.3.</span><span class="finding"><span class="sev-high">FAIL</span> PDF header: PDF header differs from real profile: got %PDF-1.3, real %PDF-1.4.</span><span class="finding"><span class="sev-high">FAIL</span> Font families: Font families differ from real set: got Helvetica, Helvetica-Bold, Helvetica-BoldOblique, real NimbusSans-Bold, NimbusSans-BoldItalic, NimbusSans-Regular.</span><span class="finding"><span class="sev-high">FAIL</span> Object count: Object count is outside real range: got 13, real 47..47.</span><span class="finding"><span class="sev-high">FAIL</span> Page stream compression: Page stream compression is outside real range: got 4, real 7..7.</span><span class="finding"><span class="sev-high">FAIL</span> Text grammar: Text grammar is outside real range: got 906, real 14448..14448.</span><span class="finding"><span class="sev-high">FAIL</span> Text positioning: Text positioning is outside real range: got 0, real 6988..6988.</span><span class="finding"><span class="sev-high">FAIL</span> Graphics state: Graphics state differs from real profile: got absent, real gs=1810, J=501, d=501.</span><span class="finding"><span class="sev-high">FAIL</span> Font embedding: Non-embedded fonts differ from real set: got Helvetica, Helvetica-Bold, Helvetica-BoldOblique, real NimbusSans-Bold, NimbusSans-BoldItalic, NimbusSans-Regular — un-embedded text fonts mean editor-added text.</span><span class="finding"><span class="sev-high">FAIL</span> Embedded font programs: Embedded font programs is outside real range: got 0, real 3..3.</span><span class="finding"><span class="sev-high">FAIL</span> ModDate: ModDate is present (D:20261201132111+05'00'); the real Sequel sample carries no ModDate.</span><span class="finding"><span class="sev-high">FAIL</span> Incremental saves: No /Prev entries while the real Sequel sample carries incremental-save sections.</span></td></tr>
+</tbody>
+</table>
+</div>
+</body>
+</html>

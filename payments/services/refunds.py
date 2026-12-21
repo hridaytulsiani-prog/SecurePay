@@ -120,8 +120,16 @@ def _ledger_refund_once(order, refund_request):
     )
 
 
-def create_common_refund(order, reason=None, submit=True, actor_display="", actor_role="", request=None):
+def create_common_refund(order, reason=None, submit=True, actor_display="", actor_role="", request=None, return_verified=False):
     verification = build_refund_verification(order)
+    if return_verified:
+        verification = dict(verification)
+        verification["return_verified"] = True
+        verification["eligible"] = True
+        verification["failures"] = []
+        verification["return_note"] = (
+            "Merchant verified the returned goods; delivery-failure checks do not apply to returns."
+        )
     if not verification["eligible"]:
         raise ValueError("Refund is not eligible: PDF/AWB/delivery checks passed")
 

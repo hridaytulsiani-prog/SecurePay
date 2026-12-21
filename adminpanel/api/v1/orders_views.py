@@ -25,6 +25,7 @@ from payments.models.merchantinfo import MerchantInfo
 from payments.models.orderinfo import OrderInfo
 from payments.models.enquirydata import EnquiryData, EnquiryNote
 from tracking.models.pdf_validation import PdfValidationRecord
+from tracking.models.return_shipment import ReturnShipment
 from tracking.models.delhivery_verification_decision import DelhiveryVerificationDecision
 from adminpanel.api.v1.payment_ids import numeric_payment_id
 
@@ -411,6 +412,15 @@ class AdminOrderListView(AdminAPIView):
             qs = qs.filter(shipment_id__courier__iexact=courier_filter)
         if delivery_status_filter:
             qs = qs.filter(shipment_id__status__iexact=delivery_status_filter)
+        if order_scope == "returned":
+            # Orders with a live reverse-logistics leg: a non-cancelled
+            # return shipment exists for them. Powers the admin Orders page
+            # "Returned orders" tab, mirroring the merchant dashboard's own
+            # returned-orders list.
+            return_order_ids = set(
+                ReturnShipment.objects.exclude(status=ReturnShipment.STATUS_CANCELLED).values_list("order_id", flat=True)
+            )
+            qs = qs.filter(id__in=return_order_ids)
 
         # .values(...) flattens related fields (merchant__merchant_name, etc.)
         # straight into dicts the frontend can render without extra joins.

@@ -1,0 +1,6 @@
+# TAT scanner -- Linux cron.d entry (single scan every 4 hours).
+# Copy to /etc/cron.d/tat-timer and replace the paths + user.
+# The scanner recomputes delivery + 12h eligibility, then splits due orders.
+SHELL=/bin/sh
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+0 */4 * * * www-data /opt/SecurePay/.venv/bin/python /opt/SecurePay/SecurePay/manage.py process_due_releases >> /var/log/tat_timer.log 2>&1

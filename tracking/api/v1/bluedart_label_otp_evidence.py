@@ -4,7 +4,11 @@ import tempfile
 from dataclasses import asdict, is_dataclass
 from typing import Any
 
-import pymupdf as fitz
+try:
+    import pymupdf as fitz
+except Exception:
+    # Optional at import time; analyze_* returns an error dict if used.
+    fitz = None
 from pypdf import PdfReader
 
 from tracking.api.v1.label_validator import validate_label
@@ -40,6 +44,8 @@ NORMALIZED_KEYWORDS = {
 
 
 def analyze_bluedart_label_otp_evidence(uploaded_file) -> dict[str, Any]:
+    if fitz is None:
+        return {"ok": False, "error": "PDF engine unavailable in this environment"}
     temp_path = ""
     try:
         with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as temp_pdf:

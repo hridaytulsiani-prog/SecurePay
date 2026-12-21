@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>EscroSafe Shopify Thank-You block - one-shot snippet</title>
+</head>
+<body>
+<!--
+  ESCROSAFE SHOPIFY THANK-YOU BLOCK, v1.
+  Paste the SECTION below into ONE Checkout Blocks > Dynamic content block
+  on the Thank you page. Replace only HOST and KEY. Then export the block
+  as JSON and send that JSON file to merchants.
+
+  Merchants only replace KEY with their own merchant_key. HOST stays ours.
+  Button amount = total minus shipping, so prepaid buyers skip the COD fee.
+  The {% if %} guards show the right block for each order type.
+-->
+
+<!-- ================= PASTE BELOW THIS LINE ================= -->
+{% if order.gateway contains 'EscroSafe' %}
+<a href="https://HOST/payments/v1/shopify-start/?merchant_key=KEY&order_id={{ order.name | url_encode }}&amount={{ order.total_price | minus: order.shipping_price | money_without_currency | remove: ',' | strip }}&currency={{ order.currency }}"
+   style="display:block;text-align:center;background:#173d38;color:#fff;
+          padding:14px;border-radius:8px;font-size:16px;text-decoration:none;">
+  Pay via EscroSafe Secure UPI
+</a>
+<p style="font-size:14px;color:#2e7d32;margin:10px 0 0;">
+  Prepaid total {{ order.total_price | minus: order.shipping_price | money }}.
+  No COD fee. Prepaid orders ship first. EscroSafe protects your money till delivery.
+</p>
+{% endif %}
+{% if order.gateway contains 'Cash on Delivery' or order.gateway contains 'COD' %}
+<div style="border:1px solid #d7e5dd;border-radius:12px;padding:18px;background:#f4faf7;margin:0 0 6px;">
+  <div style="margin:0 0 8px;">
+    <img src="LOGO_URL" alt="EscroSafe" style="height:30px;width:auto;vertical-align:middle;" />
+    <span style="font-size:15px;font-weight:700;color:#173d38;">EscroSafe Secure UPI</span>
+  </div>
+  <p style="font-size:17px;font-weight:700;color:#111;margin:0 0 6px;">
+    Skip the COD fee. Pay {{ order.total_price | minus: order.shipping_price | money }} online.
+  </p>
+  <p style="font-size:14px;color:#444;margin:0 0 12px;">
+    Cash on delivery costs {{ order.total_price | money }} with the fee.
+    Pay online now and you save {{ order.shipping_price | money }}.
+  </p>
+  <a href="https://HOST/payments/v1/shopify-start/?merchant_key=KEY&order_id={{ order.name | url_encode }}&amount={{ order.total_price | money_without_currency | remove: ',' | strip }}&currency={{ order.currency }}&waive_fee=true"
+     style="display:block;text-align:center;background:#0b57d0;color:#fff;
+            padding:14px;border-radius:8px;font-size:16px;font-weight:700;text-decoration:none;">
+    Pay via EscroSafe Secure UPI
+  </a>
+  <p style="font-size:13px;color:#2e7d32;margin:12px 0 2px;">&#10003; No COD fee on online payment</p>
+  <p style="font-size:13px;color:#2e7d32;margin:0 0 2px;">&#10003; Prepaid orders ship first</p>
+  <p style="font-size:13px;color:#2e7d32;margin:0;">&#10003; Money stays protected with EscroSafe till your order arrives</p>
+  <p style="font-size:11px;color:#888;margin:10px 0 0;">Powered by EscroSafe</p>
+</div>
+{% endif %}
+<!-- ================= PASTE ABOVE THIS LINE ================= -->
+
+</body>
+</html>
