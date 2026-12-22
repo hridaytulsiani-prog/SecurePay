@@ -1,0 +1,5 @@
+# Daily retention job: delete Shopify order payloads (customer personal data) older than 90 days.
+# Install on the EC2 as the deploy user:  crontab -e   and paste the last line.
+# Paths match the deploy workflow: code in ~/SecurePay, virtualenv in ~/venv, secrets in ~/.env
+SHELL=/bin/bash
+30 3 * * * cd ~/SecurePay && set -a && . ~/.env && set +a && ~/venv/bin/python manage.py purge_shopify_events >> ~/purge_shopify_events.log 2>&1
