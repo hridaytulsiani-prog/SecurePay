@@ -16,6 +16,7 @@ from decimal import Decimal, InvalidOperation
 
 from django.conf import settings
 from django.http import HttpResponse, HttpResponseRedirect, JsonResponse
+from django.utils.html import escape
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.decorators import method_decorator
@@ -29,6 +30,10 @@ from payments.models import MerchantInfo, ShopifyOrderEvent, ShopifyStore
 from payments.services.shopify_pricing import prepaid_amount
 
 SHOP_DOMAIN = re.compile(r"^[a-z0-9][a-z0-9-]*\.myshopify\.com$")
+
+
+# How many 3-second reloads the pay page waits for an order that has not arrived (about one minute).
+WAIT_ATTEMPTS = 20
 
 
 def _error(message, status=400, field=None):
@@ -131,8 +136,8 @@ class ShopifyAppOrderView(View):
         return JsonResponse({"ok": True, "stored": True})
 
 
-def _page(message, status, reload=False):
-    refresh = "<meta http-equiv='refresh' content='3'>" if reload else ""
+def _page(message, status, reload_url=None):
+    refresh = f"<meta http-equiv='refresh' content='3;url={escape(reload_url)}'>" if reload_url else ""
     return HttpResponse(
         f"<html><head><meta name='viewport' content='width=device-width'>{refresh}</head>"
         f"<body style='font-family:sans-serif;padding:32px'><h3>{message}</h3></body></html>",
@@ -151,8 +156,17 @@ class ShopifyAppPayView(View):
             return _page("This payment link is not valid.", 404)
         event = ShopifyOrderEvent.objects.filter(shop_domain=shop, payload__id=int(order_id)).order_by("-created_at").first()
         if event is None:
-            # The order can arrive a few seconds after the buyer sees the button.
-            return _page("Getting your order ready...", 202, reload=True)
+            # The order can arrive a few seconds after the buyer sees the button. Wait a little, then say so
+            # instead of reloading forever (it means the order never reached us).
+            attempt = int(request.GET.get("n") or 0) if str(request.GET.get("n") or "0").isdigit() else 0
+            if attempt >= WAIT_ATTEMPTS:
+                return _page(
+                    "We could not find your order yet. Please close this page and tap the pay button again in a minute.",
+                    404,
+                )
+            query = request.GET.copy()
+            query["n"] = str(attempt + 1)
+            return _page("Getting your order ready...", 202, reload_url=f"{request.path}?{query.urlencode()}")
         payload = event.payload
         amount = prepaid_amount(payload) if order_pay_kind(payload) else None
         if amount is None:
@@ -164,3 +178,32 @@ class ShopifyAppPayView(View):
             "currency": str(payload.get("currency") or "INR"),
         }
         return HttpResponseRedirect(f"{reverse('shopify-start')}?{urlencode(query)}")
+
+
+WATCH_PAGE = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex"><title>How EscroSafe works</title>
+<style>
+*{box-sizing:border-box}html,body{height:100%;margin:0}
+body{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;padding:20px;
+background:#0b1220;color:#fff;font-family:Montserrat,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+img{height:34px;width:auto}h1{margin:0;font-size:18px;font-weight:700;text-align:center}
+video{width:100%;max-width:960px;max-height:72vh;border-radius:14px;background:#000;box-shadow:0 18px 50px rgba(0,0,0,.5)}
+p{margin:0;font-size:13px;color:#9fb0c8}
+</style></head><body>
+<img src="https://merchant.escrosafe.com/escrosafe-logo.png" alt="EscroSafe">
+<h1>How EscroSafe works</h1>
+<video id="v" src="https://merchant.escrosafe.com/escrosafe-video.mp4" controls playsinline preload="auto" autoplay></video>
+<p id="note" hidden>Tap play to watch with sound.</p>
+<script>
+var v=document.getElementById('v');
+v.play().catch(function(){v.muted=true;v.play().then(function(){document.getElementById('note').hidden=false}).catch(function(){})});
+</script></body></html>"""
+
+
+class ShopifyAppWatchView(View):
+    """The 'Watch how EscroSafe works' link: a plain video page, no login, served by the backend."""
+
+    def get(self, request, *args, **kwargs):
+        return HttpResponse(WATCH_PAGE, content_type="text/html; charset=utf-8")
