@@ -109,6 +109,11 @@ CORS_ALLOWED_ORIGINS = [
 SHOPIFY_ORDER_WEBHOOK_SECRET = os.getenv('SHOPIFY_ORDER_WEBHOOK_SECRET', '')
 # Shared with the Shopify app's server, which saves each store's settings. Empty = API refuses all calls.
 SHOPIFY_APP_SHARED_SECRET = os.getenv('SHOPIFY_APP_SHARED_SECRET', '')
+# Payment page buyers are redirected to. Without it a live server would send them to localhost.
+SECUREPAY_CHECKOUT_BASE_URL = os.getenv(
+    'SECUREPAY_CHECKOUT_BASE_URL',
+    'http://localhost:5173/checkout' if DEBUG else 'https://merchant.escrosafe.com/checkout',
+)
 # GoKwik API keys of one store (pilot), and that store's myshopify domain.
 GOKWIK_APP_ID = os.getenv("GOKWIK_APP_ID", "")
 GOKWIK_APP_SECRET = os.getenv("GOKWIK_APP_SECRET", "")
@@ -290,6 +295,9 @@ PAYMENT_SETTLEMENT_URLS = {
 PAYMENT_SETTLEMENT_HEADERS = {}
 PAYMENT_REFUND_ADAPTER = os.getenv('PAYMENT_REFUND_ADAPTER', 'omniware')
 PAYMENT_PROVIDER = os.getenv('PAYMENT_PROVIDER', 'mock_omniware' if DEBUG else '')
+# Testing only: lets the dummy QR on the scan-and-pay page mark an order paid without any money moving,
+# even with a real payment provider. Needs DEBUG too, so it can never be on in production.
+DEMO_QR_PAYMENT = DEBUG and os.getenv('DEMO_QR_PAYMENT', 'false').lower() == 'true'
 
 OMNIWARE_BASE_URL = os.getenv('OMNIWARE_BASE_URL', 'https://pgbiz.omniware.in')
 # Stripped: a stray space in the .env value silently fails Omniware auth.
