@@ -24,6 +24,7 @@ from payments.api.v1.checkout_sessions import CheckoutSessionDetailView, Checkou
 from payments.api.v1.button_config import ButtonConfigView
 from payments.api.v1.shopify_start import ShopifyStartView
 from payments.api.v1.shopify_app import ShopifyAppOrderView, ShopifyAppPayView, ShopifyAppStoreView, ShopifyAppWatchView
+from payments.api.v1.gokwik_cart import GoKwikCartWebhookView
 from payments.api.v1.storehippo_start import StoreHippoStartView
 from payments.api.v1.storehippo_order import StoreHippoOrderWebhookView
 from payments.api.v1.wix_start import WixStartView
@@ -64,6 +65,7 @@ urlpatterns = [
     path("v1/shopify-app/order/", ShopifyAppOrderView.as_view(), name="shopify-app-order"),
     path("v1/shopify-app/pay/", ShopifyAppPayView.as_view(), name="shopify-app-pay"),
     path("v1/shopify-app/watch/", ShopifyAppWatchView.as_view(), name="shopify-app-watch"),
+    path("v1/gokwik-cart-webhook/", GoKwikCartWebhookView.as_view(), name="gokwik-cart-webhook"),
     path("v1/storehippo-start/", StoreHippoStartView.as_view(), name="storehippo-start"),
     path("v1/storehippo-order-webhook/", StoreHippoOrderWebhookView.as_view(), name="storehippo-order-webhook"),
     path("v1/wix-start/", WixStartView.as_view(), name="wix-start"),

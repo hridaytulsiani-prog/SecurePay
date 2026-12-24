@@ -118,6 +118,8 @@ SECUREPAY_CHECKOUT_BASE_URL = os.getenv(
 GOKWIK_APP_ID = os.getenv("GOKWIK_APP_ID", "")
 GOKWIK_APP_SECRET = os.getenv("GOKWIK_APP_SECRET", "")
 GOKWIK_SHOP = os.getenv("GOKWIK_SHOP", "")
+# Header value GoKwik's abandoned cart webhook must send. Empty = refuse all calls.
+GOKWIK_CART_WEBHOOK_SECRET = os.getenv("GOKWIK_CART_WEBHOOK_SECRET", "")
 # Shopify Flow webhook that marks a paid order as paid (one store).
 SHOPIFY_FLOW_WEBHOOK_URL = os.getenv('SHOPIFY_FLOW_WEBHOOK_URL', '')
 SHOPIFY_FLOW_WEBHOOK_TOKEN = os.getenv('SHOPIFY_FLOW_WEBHOOK_TOKEN', '')
